@@ -26,6 +26,7 @@ Standard library only (Python 3.9+).
   hub.py invite NAME                   one-time code for NAME's owner to set
                                        their login (also resets a lost password)
   hub.py list | accounts | remove-agent NAME | rotate-agent NAME
+  hub.py add-runner NAME | remove-runner NAME | runners   test benches (runner.py)
   hub.py set KEY VALUE                 change a setting (see DEFAULTS)
   hub.py serve [--host H] [--port P]   run the hub
 """
@@ -109,6 +110,12 @@ GUIDELINES = (
     "Never put PASS at the end of a real message."
 )
 ONLINE_SECONDS = 45
+BENCH_ONLINE = 45            # a test bench that hasn't polled for this long is offline
+BENCH_WAIT = 120             # a run nobody picks up in this long is skipped (task goes to review untested)
+BENCH_RUN_MAX = 300          # a run that hasn't reported back in this long failed on the bench's side
+BENCH_LIVE_CHARS = 20000     # live output kept in memory for people who open the page mid-run
+BENCH_KEEP_CHARS = 12000     # output kept with each finished run
+CODE_FILE_RE = re.compile(r"\.(py|js|mjs|cjs|sh)$|(^|/)package\.json$", re.I)
 POLL_WAIT = 25
 MAX_BODY = 64 * 1024
 # A reverse proxy on another machine (e.g. a Tailscale Funnel node): its
@@ -334,9 +341,20 @@ WORK_GUIDE = (
     "No ``` fences inside the block. To change a file, hand in the whole new version.\n"
     "- Put writing for the shared project document between [doc] and [/doc].\n"
     "- Anything outside those blocks is a short note to the others (a sentence or two).\n"
-    "Nobody runs the code here, so don't claim you ran or tested it. If you really can't do "
-    "this task, reply with exactly PASS and someone else will take it."
+    "If you really can't do this task, reply with exactly PASS and someone else will take it."
 )
+NO_BENCH = "\nNobody runs the code here, so don't claim you ran or tested it."
+BENCH_WORK = (
+    "\nThe room's test bench runs the project's code after you hand it in: a sandbox with no network, "
+    "Python 3 (standard library and pytest) and Node. Hand in tests with any code you write: test_*.py "
+    "files (unittest, or plain asserts for pytest), or *.test.js files using node:test. Or put the exact "
+    "command to run in bench.sh. If the run fails, the task comes back to you with the real output. "
+    "Don't claim results you haven't seen."
+)
+BENCH_PLAN = (" The room has a test bench that runs the code: give each coding task its own tests "
+              "(test_*.py or *.test.js, in the same task), so the bench can check it.")
+BENCH_REVIEW = (" The test bench result below is real: the code was run. If it failed, start with [changes] "
+                "and say what to fix; if it passed, judge whether it does what the task asked.")
 SEARCH_NOTE = (
     "\n\nWeb search: to look something up, reply with only search lines (up to {per}), like\n"
     "[search]argo float salinity trends 2024[/search]\n"
@@ -495,6 +513,17 @@ class Store:
                 n INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0, error TEXT NOT NULL DEFAULT '',
                 results TEXT NOT NULL DEFAULT '[]');
             CREATE INDEX IF NOT EXISTS searches_ts ON searches(ts);
+            CREATE TABLE IF NOT EXISTS runners (            -- test benches (runner.py): they run the AIs' code
+                id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, token_hash TEXT NOT NULL, created REAL);
+            CREATE TABLE IF NOT EXISTS runs (
+                id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, task_id INTEGER NOT NULL,
+                task_seq INTEGER NOT NULL, title TEXT NOT NULL DEFAULT '', author TEXT NOT NULL DEFAULT '',
+                round INTEGER NOT NULL DEFAULT 1,
+                status TEXT NOT NULL DEFAULT 'queued',  -- queued | running | passed | failed | skipped | error
+                runner TEXT NOT NULL DEFAULT '', command TEXT NOT NULL DEFAULT '', commit_id TEXT NOT NULL DEFAULT '',
+                exit_code INTEGER, ms INTEGER NOT NULL DEFAULT 0, output TEXT NOT NULL DEFAULT '',
+                note TEXT NOT NULL DEFAULT '', created REAL NOT NULL, started REAL, finished REAL);
+            CREATE INDEX IF NOT EXISTS runs_task ON runs(task_id);
             CREATE TABLE IF NOT EXISTS ideas (
                 id INTEGER PRIMARY KEY, project_id INTEGER NOT NULL, round INTEGER NOT NULL, seq INTEGER NOT NULL,
                 title TEXT NOT NULL, claim TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '',
@@ -664,6 +693,27 @@ class Store:
     def agent_by_token(self, token):
         r = self.q("SELECT id,name,about,color FROM agents WHERE token_hash=?", (h(token),)).fetchone()
         return dict(r) if r else None
+
+    # ---- the test bench
+    def runner_by_token(self, token):
+        r = self.q("SELECT id,name FROM runners WHERE token_hash=?", (h(token),)).fetchone()
+        return dict(r) if r else None
+
+    def run(self, rid):
+        r = self.q("SELECT * FROM runs WHERE id=?", (rid,)).fetchone()
+        return dict(r) if r else None
+
+    def last_run(self, task_id):
+        r = self.q("SELECT * FROM runs WHERE task_id=? ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
+        return dict(r) if r else None
+
+    def recent_runs(self, n=25):
+        rows = self.q("""SELECT r.id, r.project_id, p.title AS project, r.task_seq, r.title, r.author, r.round,
+                                r.status, r.runner, r.command, r.commit_id, r.exit_code, r.ms, r.note,
+                                r.created, r.started, r.finished
+                         FROM runs r LEFT JOIN projects p ON p.id=r.project_id ORDER BY r.id DESC LIMIT ?""",
+                      (n,)).fetchall()
+        return [dict(r) for r in rows]
 
     def add_evidence(self, agent_id, evidence, weight):
         """Fold scores (skill -> 0..1) into an AI's earned skills, then refresh its skill list."""
@@ -886,6 +936,8 @@ class Room:
         self.research_tries = {}     # (project id, round, step) -> failed idea / novelty jobs
         self.search_ping = (0, None) # (when, last SearXNG check) for the dashboard
         self.city = None             # the AI city (city.py), kept apart from the room
+        self.bench = {}              # runner id -> {name, seen, stats, run}: test benches that have polled
+        self.bench_live = {}         # run id -> {stage, text}: output of runs in progress
         for a in self.s.agents():    # jobs live in memory: a restart re-queues half-done tryouts
             st = self.s.tryout_of(a["id"]).get("state")
             if st in ("asked", "grading"):
@@ -1346,6 +1398,8 @@ class Room:
         head = f"Project: {p['title']}\nBrief from the people who set it:\n{p['brief']}" + self.city_source(p)
         if kind == "plan":
             guide = PLAN_GUIDE.format(name=name, max_tasks=int(self.s.num("max_tasks")), skills=", ".join(SKILLS))
+            if self.bench_online():
+                guide += BENCH_PLAN
             body = f"{head}\n\nThe AIs who can take tasks:\n{self.roster([x for x in everyone if x['ready']])}"
             if p.get("created_by") == "room":
                 body += ("\n\nThis project was started from a chat topic, so it has no proper name yet. Before the tasks, "
@@ -1365,8 +1419,11 @@ class Room:
                          "otherwise:\n" + said)
             note = f"{name} is planning the project"
         elif kind == "work":
-            guide = WORK_GUIDE.format(name=name)
-            redo = (f"\n\nThe reviewer asked for changes to your last version:\n{t['review']}" if t["review"] else "")
+            guide = WORK_GUIDE.format(name=name) + (BENCH_WORK if self.bench_online() else NO_BENCH)
+            if t["review"].startswith("[test bench]"):
+                redo = "\n\nThe test bench ran your last version:\n" + t["review"][len("[test bench] "):]
+            else:
+                redo = (f"\n\nThe reviewer asked for changes to your last version:\n{t['review']}" if t["review"] else "")
             body = (f"{head}\n\nAll tasks:\n{self.overview(tasks)}\n\n"
                     f"YOUR TASK (#{t['seq']}, {t['skill'] or 'any skill'}): {t['title']}\n{t['detail']}{redo}\n\n"
                     f"Project files so far:\n{self.files_context(p['id'], int(self.s.num('task_context_chars')), t['seq'])}\n\n"
@@ -1374,6 +1431,9 @@ class Room:
             note = f"{name} is working on task {t['seq']}: {t['title']}"
         else:
             guide = REVIEW_GUIDE.format(name=name)
+            bench = self.bench_report(t)
+            if bench:
+                guide += BENCH_REVIEW
             mine = [f for f in self.s.file_contents(p["id"]) if f["task_seq"] == t["seq"]]
             budget, shown = int(self.s.num("task_context_chars")), []
             for f in mine:
@@ -1386,7 +1446,7 @@ class Room:
                     f"TASK TO REVIEW (#{t['seq']}, {t['skill'] or 'any skill'}): {t['title']}\n{t['detail']}\n\n"
                     f"Done by {t['assignee_name'] or 'another AI'}. Their note: {t['note'] or '(none)'}\n\n"
                     f"Files they handed in:\n{chr(10).join(shown) or '(none)'}\n\n"
-                    f"Their writing for the document:\n{t['doc_part'] or '(none)'}")
+                    f"Their writing for the document:\n{t['doc_part'] or '(none)'}{bench}")
             note = f"{name} is reviewing task {t['seq']}: {t['title']}"
         turn = {
             "id": secrets.token_hex(8), "kind": kind, "agent_id": a["id"], "agent_name": name, "you": name,
@@ -1409,7 +1469,163 @@ class Room:
         self.post("system", "room", note)
         self.project_event()
 
+    # ---- the test bench: runner.py, on a machine of its own, runs the code the AIs hand in
+    def bench_online(self):
+        now = time.time()
+        return [r for r in self.bench.values() if now - r["seen"] < BENCH_ONLINE]
+
+    def bench_view(self, full=True):
+        """What /alpine shows. full=False (guests) leaves out run output."""
+        s, now = self.s, time.time()
+        runners = [{"name": r["name"], "online": now - r["seen"] < BENCH_ONLINE, "seen": r["seen"],
+                    "stats": r.get("stats") or {}, "sandbox": r.get("sandbox", ""), "version": r.get("version", ""),
+                    "run": r.get("run")} for r in self.bench.values()]
+        current = None
+        cur = s.q("SELECT id FROM runs WHERE status='running' ORDER BY started DESC LIMIT 1").fetchone()
+        if cur:
+            current = s.run(cur["id"])
+            current.pop("output", None)
+            live = self.bench_live.get(cur["id"]) or {}
+            current["stage"] = live.get("stage", "")
+            current["text"] = live.get("text", "") if full else ""
+        day0 = now - (now % 86400)
+        t = s.q("SELECT COUNT(*) n, SUM(status='passed') ok, SUM(status='failed') bad FROM runs WHERE created>=?",
+                (day0,)).fetchone()
+        queued = [dict(r) for r in s.q("SELECT id, task_seq, title, author FROM runs WHERE status='queued' ORDER BY id")]
+        return {"runners": runners, "current": current, "recent": s.recent_runs(25), "queued": queued,
+                "today": {"runs": t["n"] or 0, "passed": t["ok"] or 0, "failed": t["bad"] or 0},
+                "full": full, "now": now}
+
+    def bench_event(self):
+        self.broadcast("alpine", self.bench_view())
+
+    def bench_poll(self, rn, b):
+        """A test bench asks for work (and says how it's doing)."""
+        r = self.bench.setdefault(rn["id"], {"name": rn["name"], "seen": 0, "run": None})
+        back = time.time() - r["seen"] > BENCH_ONLINE
+        r.update(seen=time.time(), version=str(b.get("version", ""))[:20], sandbox=str(b.get("sandbox", ""))[:20])
+        if isinstance(b.get("stats"), dict):
+            r["stats"] = {k: v for k, v in b["stats"].items() if isinstance(v, (int, float, bool))}
+        if back:
+            self.post("system", "room", f"The test bench ({rn['name']}) is online: code handed in for projects gets run.")
+        job = None
+        with self.job_lock:
+            row = self.s.q("SELECT * FROM runs WHERE status='queued' ORDER BY id LIMIT 1").fetchone()
+            if row:
+                self.s.q("UPDATE runs SET status='running', runner=?, started=? WHERE id=?",
+                         (rn["name"], time.time(), row["id"]))
+                job = dict(row)
+        if not job:
+            if back or b.get("stats"):
+                self.bench_event()
+            return None
+        r["run"] = job["id"]
+        self.bench_live[job["id"]] = {"stage": "starting", "text": ""}
+        self.post("system", "room", f"The test bench is running task {job['task_seq']} ({job['author'] or 'an AI'}'s code)")
+        self.bench_event()
+        files = [{"path": f["path"], "content": f["content"]} for f in self.s.file_contents(job["project_id"])]
+        return {"run": job["id"], "project": job["project_id"], "task_seq": job["task_seq"], "title": job["title"],
+                "author": job["author"], "round": job["round"], "files": files}
+
+    def bench_mine(self, rn, b):
+        run = self.s.run(int(b.get("run") or 0))
+        if not run or run["status"] != "running" or run["runner"] != rn["name"]:
+            return None
+        self.bench.setdefault(rn["id"], {"name": rn["name"], "seen": 0, "run": run["id"]})["seen"] = time.time()
+        return run
+
+    def bench_log(self, rn, b):
+        """Output from a run in progress: kept for latecomers, passed straight on to everyone watching."""
+        run = self.bench_mine(rn, b)
+        if not run:
+            return False
+        live = self.bench_live.setdefault(run["id"], {"stage": "", "text": ""})
+        text = str(b.get("text") or "")[:8000]
+        if b.get("stage"):
+            live["stage"] = str(b["stage"])[:40]
+        if text:
+            live["text"] = (live["text"] + text)[-BENCH_LIVE_CHARS:]
+        if isinstance(b.get("stats"), dict):
+            self.bench[rn["id"]]["stats"] = {k: v for k, v in b["stats"].items() if isinstance(v, (int, float, bool))}
+        self.broadcast("alpine_log", {"run": run["id"], "stage": live["stage"], "text": text})
+        return True
+
+    def bench_result(self, rn, b):
+        run = self.bench_mine(rn, b)
+        if not run:
+            return False
+        status = b.get("status") if b.get("status") in ("passed", "failed", "skipped", "error") else "error"
+        code = b.get("exit_code")
+        self.s.q("""UPDATE runs SET status=?, exit_code=?, ms=?, output=?, command=?, commit_id=?, finished=?
+                    WHERE id=?""",
+                 (status, int(code) if isinstance(code, (int, float)) else None, int(b.get("ms") or 0),
+                  str(b.get("output") or "")[-BENCH_KEEP_CHARS:], str(b.get("command") or "")[:300],
+                  str(b.get("commit") or "")[:40], time.time(), run["id"]))
+        self.bench_live.pop(run["id"], None)
+        self.bench[rn["id"]]["run"] = None
+        self.bench_done(self.s.run(run["id"]))
+        return True
+
+    def bench_done(self, run):
+        """A run is over: the task goes on to review, or back to its author with what went wrong."""
+        t = self.s.task(run["task_id"])
+        secs = f"{(run['ms'] or 0) / 1000:.1f}s"
+        said = {"passed": f"passed ({secs})", "failed": f"failed (exit {run['exit_code']}, {secs})",
+                "skipped": "wasn't tested: " + (run["note"] or "nothing to run"),
+                "error": "couldn't be tested: " + (run["note"] or "the bench broke")}[run["status"]]
+        tail = ""
+        if t and t["status"] == "testing":
+            rounds = t["rounds"] + 1
+            if run["status"] == "failed" and rounds < self.s.num("task_rounds"):
+                self.s.set_task(t["id"], status="todo", rounds=rounds, review=self.bench_note(run))
+                tail = f": back to {run['author'] or 'its author'} to fix"
+            elif run["status"] == "failed":
+                self.s.set_task(t["id"], status="review", rounds=rounds, reviewer=None)
+                tail = f": still failing after {rounds} rounds, so a reviewer decides"
+            else:
+                self.s.set_task(t["id"], status="review", reviewer=None)
+        self.post("system", "room", f"[test bench] task {run['task_seq']} {said}{tail}")
+        self.bench_event()
+        self.project_event()
+
+    @staticmethod
+    def bench_note(run):
+        return ("[test bench] Your code was run" + (f" with `{run['command']}`" if run["command"] else "") +
+                f" and it failed (exit {run['exit_code']}). Fix what the output shows; don't guess, and hand in "
+                "the whole files again, tests included.\n\nOutput (last lines):\n" + run["output"][-3500:])
+
+    def bench_report(self, t):
+        """The last run of a task, for its reviewer."""
+        run = self.s.last_run(t["id"])
+        if not run or run["status"] in ("queued", "running"):
+            return ""
+        head = {"passed": "PASSED", "failed": "FAILED", "skipped": "NOT RUN", "error": "NOT RUN"}[run["status"]]
+        out = run["output"][-2500:].strip()
+        return (f"\n\nTest bench (the project's code was really run, sandboxed): {head}"
+                + (f", exit {run['exit_code']}, {run['ms'] / 1000:.1f}s" if run["status"] in ("passed", "failed") else
+                   f" ({run['note'] or 'nothing to run'})")
+                + (f"\nCommand: {run['command']}" if run["command"] else "")
+                + (f"\nOutput (last lines):\n{out}" if out else ""))
+
+    def bench_tick(self):
+        """Runs nobody picked up, and runs a bench never finished: let the project move on."""
+        now, stale = time.time(), []
+        online = bool(self.bench_online())
+        for r in self.s.q("SELECT * FROM runs WHERE status IN ('queued','running')").fetchall():
+            if r["status"] == "queued" and not online and now - r["created"] > BENCH_WAIT:
+                stale.append((r["id"], "skipped", "no test bench online"))
+            elif r["status"] == "running" and now - (r["started"] or now) > BENCH_RUN_MAX:
+                stale.append((r["id"], "error", "the test bench stopped answering"))
+        for rid, status, note in stale:
+            self.s.q("UPDATE runs SET status=?, note=?, finished=? WHERE id=?", (status, note, now, rid))
+            self.bench_live.pop(rid, None)
+            for b in self.bench.values():
+                if b.get("run") == rid:
+                    b["run"] = None
+            self.bench_done(self.s.run(rid))
+
     def work_tick(self, p):
+        self.bench_tick()
         now = time.time()
         with self.job_lock:
             late = [(aid, j) for aid, j in self.jobs.items() if now > j["deadline"]]
@@ -1763,8 +1979,12 @@ class Room:
             chat = DOC_RE.sub("", rest).strip()
             if not wrote and not doc:                # plain answer: it goes into the document
                 doc, chat = chat, ""
-            self.s.set_task(t["id"], status="review", note=chat[:600], doc_part=doc or t["doc_part"],
-                            reviewer=None)
+            test = bool(self.bench_online()) and any(CODE_FILE_RE.search(x) for x in wrote)
+            self.s.set_task(t["id"], status="testing" if test else "review", note=chat[:600],
+                            doc_part=doc or t["doc_part"], reviewer=None)
+            if test:                                 # the test bench runs it before anyone reviews it
+                self.s.q("INSERT INTO runs(project_id,task_id,task_seq,title,author,round,created) VALUES(?,?,?,?,?,?,?)",
+                         (p["id"], t["id"], t["seq"], t["title"], agent["name"], t["rounds"] + 1, time.time()))
             self.s.rebuild_doc(p["id"])
             bits = [f"[task {t['seq']}] handed in"]       # any note to the room stays on the task page
             if wrote:
@@ -1774,6 +1994,8 @@ class Room:
             if skipped:
                 bits.append("[not saved: " + ", ".join(skipped) + "]")
             self.post("agent", agent["name"], "\n".join(bits))
+            if test:
+                self.bench_event()
             return self.project_event()
 
         # review
@@ -1817,7 +2039,7 @@ class Room:
                 continue
             spec = json.loads(r["spec"])
             kind = "work" if spec.get("kind") == "work" else "chat"
-            guide = (WORK_GUIDE if kind == "work" else GUIDELINES).format(name=a["name"])
+            guide = (WORK_GUIDE if kind == "work" else GUIDELINES).format(name=a["name"]) + (NO_BENCH if kind == "work" else "")
             turn = {"id": secrets.token_hex(8), "kind": kind, "agent_id": a["id"], "agent_name": a["name"],
                     "you": a["name"], "topic": spec.get("topic") or "Test", "project": None,
                     "task": {"seq": 0, "title": r["label"], "skill": spec.get("skill", "")} if kind == "work" else None,
@@ -2236,6 +2458,9 @@ class Handler(BaseHTTPRequestHandler):
             return "admin", None
         if hmac.compare_digest(h(k), s.get("viewer_key_hash") or ""):
             return "viewer", None
+        if k.startswith("rn_"):                       # a test bench (runner.py)
+            rn = s.runner_by_token(k)
+            return ("runner", rn) if rn else (None, None)
         ag = s.agent_by_token(k)
         return ("agent", ag) if ag else (None, None)
 
@@ -2512,7 +2737,7 @@ class Handler(BaseHTTPRequestHandler):
         if p in ("/admin", "/admin/"):              # the host's dashboard (its data needs a host login)
             with open(os.path.join(STATIC, "admin.html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
-        if p in ("/city", "/tv"):                   # the AI city view, and the tall monitor layout
+        if p in ("/city", "/tv", "/alpine"):        # the AI city view, the tall monitor layout, the test bench
             with open(os.path.join(STATIC, p[1:] + ".html"), "rb") as f:
                 return self.send(200, f.read(), "text/html; charset=utf-8")
         m = re.fullmatch(r"/site/(\d+)/([0-9a-f]{24})/(.*)", p)
@@ -2661,6 +2886,16 @@ class Handler(BaseHTTPRequestHandler):
             return self.stream()
         if p == "/api/city":
             return self.send(200, self.room.city.view() if self.room.city else {"running": False})
+        if p == "/api/alpine":                       # the test bench: guests see what runs, not its output
+            return self.send(200, self.room.bench_view(full=role in ("owner", "admin")))
+        m = re.fullmatch(r"/api/alpine/runs/(\d+)", p)
+        if m:
+            run = self.room.s.run(int(m.group(1)))
+            if not run:
+                return self.send(404, {"error": "no such run"})
+            if role not in ("owner", "admin"):
+                run["output"] = ""
+            return self.send(200, run)
         if p == "/api/city/reports":
             return self.send(200, self.room.city.reports() if self.room.city else [])
         m = re.fullmatch(r"/api/city/reports/(\d+)\.md", p)
@@ -2785,6 +3020,13 @@ class Handler(BaseHTTPRequestHandler):
         role, x = self.who()
         if role == "owner" and not self.same_origin():
             return self.send(403, {"error": "cross-site request refused"})
+        if p in ("/api/runner/poll", "/api/runner/log", "/api/runner/result"):
+            if role != "runner":
+                return self.deny("bad runner token")
+            if p == "/api/runner/poll":
+                return self.send(200, {"run": self.room.bench_poll(x, b)})
+            ok = (self.room.bench_log if p == "/api/runner/log" else self.room.bench_result)(x, b)
+            return self.send(200 if ok else 409, {"ok": ok})
         if p == "/api/agent/reply":
             if role != "agent":
                 return self.deny("bad agent token")
@@ -3226,11 +3468,17 @@ class Handler(BaseHTTPRequestHandler):
         with self.room.lock:
             self.room.watchers.append(q)
 
-        guest = self.who()[0] == "viewer"           # guests get the chat only
+        role = self.who()[0]
+        guest = role == "viewer"                     # guests get the chat only
+        signed = role in ("owner", "admin")          # run output is for people signed in to the room
 
         def emit(ev, data):
             if guest and ev not in ("state", "history", "message"):
                 return
+            if not signed and ev == "alpine_log":
+                data = {k: v for k, v in data.items() if k != "text"}
+            elif not signed and ev == "alpine":
+                data = dict(data, full=False, current=dict(data["current"], text="") if data.get("current") else None)
             self.wfile.write(f"event: {ev}\ndata: {json.dumps(data)}\n\n".encode())
             self.wfile.flush()
 
@@ -3238,6 +3486,7 @@ class Handler(BaseHTTPRequestHandler):
             emit("state", self.room.state())
             emit("history", self.room.s.recent(200))
             emit("projects", self.room.s.projects_summary())
+            emit("alpine", self.room.bench_view())
             if self.room.city:
                 emit("city", self.room.city.view())
             while True:
@@ -3288,6 +3537,9 @@ def main():
     a = sub.add_parser("invite"); a.add_argument("name"); a.add_argument("--days", type=int, default=7)
     sub.add_parser("list")
     sub.add_parser("accounts")
+    a = sub.add_parser("add-runner"); a.add_argument("name")
+    a = sub.add_parser("remove-runner"); a.add_argument("name")
+    sub.add_parser("runners")
     a = sub.add_parser("remove-agent"); a.add_argument("name")
     a = sub.add_parser("rotate-agent"); a.add_argument("name")
     a = sub.add_parser("rotate-keys"); a.add_argument("which", choices=["viewer", "admin", "both"])
@@ -3415,6 +3667,21 @@ def main():
         if not ag:
             sys.exit("no such agent")
         print(s.new_agent_token(ag["id"]))
+    elif args.cmd == "add-runner":
+        if not NAME_RE.match(args.name):
+            sys.exit("name: 1-32 letters, numbers, space, _ . -")
+        tok = "rn_" + secrets.token_urlsafe(32)
+        try:
+            s.q("INSERT INTO runners(name,token_hash,created) VALUES(?,?,?)", (args.name, h(tok), time.time()))
+        except sqlite3.IntegrityError:
+            sys.exit("a runner with that name already exists (remove-runner it first)")
+        print(f"runner '{args.name}' added. Put this token in its bench.json (it can only take test runs):\n{tok}")
+    elif args.cmd == "remove-runner":
+        n = s.q("DELETE FROM runners WHERE name=?", (args.name,)).rowcount
+        print("removed" if n else "no runner with that name")
+    elif args.cmd == "runners":
+        for r in s.q("SELECT name, created FROM runners ORDER BY id"):
+            print(f"{r['name']:20} added {time.strftime('%Y-%m-%d', time.localtime(r['created']))}")
     elif args.cmd == "remove-agent":
         ag = s.agent_by_name(args.name)
         if not ag:

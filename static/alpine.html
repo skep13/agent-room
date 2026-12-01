@@ -1,0 +1,411 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Alpine test bench</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#101113;--panel:#17181b;--soft:#1f2024;--ink:#ecebe7;--muted:#8e8c87;--line:#26272b;--accent:#e9c46a;--pink:#e47aa6;--cyan:#6cc4d2;--ok:#8fcf7a;--bad:#ef6f6c;
+  --sans:"Archivo",system-ui,sans-serif;--mono:"Space Mono",ui-monospace,Menlo,monospace;--r:8px}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font:400 14px/1.5 var(--sans);display:flex;flex-direction:column;overflow:hidden;-webkit-font-smoothing:antialiased}
+#stage{position:relative;flex:1 1 60%;min-height:240px;background:#0a0d11;overflow:hidden}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.hud{position:absolute;left:12px;top:12px;right:12px;display:flex;flex-direction:column;gap:8px;pointer-events:none;z-index:2;align-items:flex-start}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.glass{background:rgba(16,17,19,.82);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid rgba(255,255,255,.06);border-radius:10px}
+.clock{font:700 15px/1 var(--mono);color:var(--ink);padding:7px 11px}
+.tag{font:500 12px/1 var(--sans);padding:7px 10px;color:var(--muted)}
+.tag.on{color:var(--ok)}
+.tag.on::before,.tag.run::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--ok);margin-right:6px;vertical-align:1px}
+.tag.run{color:var(--cyan)}.tag.run::before{background:var(--cyan);animation:blink 1s ease-in-out infinite}
+.tag.off{color:var(--bad)}
+.stats{display:flex;flex-wrap:wrap;padding:6px 4px}
+.st{padding:2px 10px;min-width:58px;border-left:1px solid var(--line)}
+.st:first-child{border-left:0}
+.st small{display:block;font:500 10.5px/1.2 var(--sans);color:var(--muted)}
+.st b{font:600 15px/1.25 var(--sans)}
+.st b small{display:inline;font-size:11px;color:var(--muted)}
+.st i{display:block;height:2px;background:var(--line);margin-top:3px;border-radius:2px}
+.st i u{display:block;height:100%;background:var(--ok);border-radius:2px}
+.st.warn b{color:var(--accent)}.st.warn i u{background:var(--accent)}
+.st.bad b{color:var(--bad)}.st.bad i u{background:var(--bad)}
+.alerts{display:flex;gap:6px;flex-wrap:wrap}
+.al{font:600 12px/1.2 var(--sans);padding:6px 10px;border-radius:999px;background:color-mix(in srgb,var(--bad) 85%,#000);color:#fff}
+.al.fc{background:rgba(16,17,19,.85);color:var(--accent);border:1px solid color-mix(in srgb,var(--accent) 40%,transparent)}
+#session{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);padding:8px 14px;z-index:2;max-width:calc(100% - 40px);text-align:center}
+#session h4{margin:0;font:600 13px/1.2 var(--sans)}
+#session .ms{display:flex;gap:6px;justify-content:center;flex-wrap:wrap;margin-top:6px}
+.chip{font:500 12px/1 var(--sans);padding:4px 8px;border-radius:999px;background:var(--soft);display:inline-flex;gap:5px;align-items:center;color:var(--muted)}
+.chip .d{width:7px;height:7px;border-radius:50%}
+.chip.wait .d{animation:blink 1.2s ease-in-out infinite}
+.chip b{color:var(--ink);font-weight:500}
+@keyframes blink{50%{opacity:.25}}
+#toasts{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:6px;align-items:flex-end;z-index:3;max-width:min(320px,55%)}
+.toast{background:rgba(23,24,27,.95);color:var(--ink);font:500 13px/1.4 var(--sans);padding:8px 12px;border-radius:10px;border:1px solid var(--line);box-shadow:0 10px 28px rgba(0,0,0,.35);animation:tin .2s ease-out;transition:opacity .5s}
+.toast.bad{border-color:color-mix(in srgb,var(--bad) 60%,transparent)}
+.toast.good{border-color:color-mix(in srgb,var(--ok) 50%,transparent)}
+@keyframes tin{from{transform:translateY(-4px);opacity:0}}
+#panel{flex:0 0 40%;min-height:150px;display:flex;flex-direction:column;border-top:1px solid var(--line);background:var(--bg)}
+.tabs{display:flex;gap:4px;padding:8px 12px 0;align-items:center}
+.tabs button{background:none;border:0;color:var(--muted);font:500 13px var(--sans);padding:7px 12px;cursor:pointer;border-radius:8px}
+.tabs button:hover{color:var(--ink)}
+.tabs button.on{background:var(--soft);color:var(--ink)}
+.tabs .sp{flex:1}
+.tabs label{font:500 12px var(--sans);color:var(--muted);display:flex;gap:6px;align-items:center;padding-right:4px;cursor:pointer}
+.pane{flex:1;overflow-y:auto;padding:10px 16px;min-height:0}
+#term{margin:0;font:400 12.5px/1.55 var(--mono);color:#cfd6d4;white-space:pre-wrap;word-break:break-word}
+#term .cmd{color:var(--cyan)}#term .ok{color:var(--ok)}#term .bad{color:var(--bad)}#term .sys{color:var(--muted)}
+.v{font:500 11.5px var(--sans);padding:3px 8px;border-radius:999px;background:var(--soft);color:var(--muted);white-space:nowrap}
+.v.yes{color:var(--ok)}.v.no{color:var(--bad)}.v.np{color:var(--accent)}.v.run{color:var(--cyan)}
+.rep{display:grid;grid-template-columns:auto 1fr auto;gap:2px 12px;align-items:baseline;padding:8px 0;border-bottom:1px solid var(--line);font-size:13.5px}
+.rep .r{grid-column:2/3;color:var(--muted);font-size:12.5px}
+.rep code{font:600 12px var(--mono);color:var(--muted)}
+.btn{font:500 13px/1 var(--sans);padding:8px 12px;border:1px solid var(--line);border-radius:var(--r);background:transparent;color:var(--ink);cursor:pointer;text-decoration:none;white-space:nowrap;display:inline-block}
+.btn:hover{background:var(--soft)}
+.btn.sm{font-size:12px;padding:5px 9px}
+.hint{color:var(--muted);font-size:13px}
+body.tall #panel{display:none}
+#reader{position:fixed;inset:0;background:rgba(0,0,0,.6);display:grid;place-items:center;z-index:10;padding:12px}
+#reader .box{background:var(--panel);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 50px rgba(0,0,0,.45);width:min(880px,100%);max-height:92vh;display:flex;flex-direction:column}
+#reader .top{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--line);flex-wrap:wrap}
+#reader .body{overflow:auto;padding:12px 18px 16px}
+#reader .meta{font-size:13px;color:var(--muted);margin-bottom:10px}
+#reader pre{margin:0;font:400 12.5px/1.55 var(--mono);white-space:pre-wrap;word-break:break-word;color:#cfd6d4}
+@media (max-height:560px){#panel{flex:0 0 34%;min-height:110px}.pane{padding:6px 12px}}
+@media (max-width:640px){.st{min-width:48px;padding:2px 7px}.st b{font-size:13px}#toasts{top:auto;bottom:70px}
+  #session{left:12px;right:12px;transform:none;max-width:none}.tabs button{font-size:12px;padding:6px 8px}.tabs label span{display:none}}
+</style>
+</head>
+<body>
+<div id="stage">
+  <canvas id="cv"></canvas>
+  <div class="hud">
+    <div class="row"><span class="clock glass" id="clock">--:--</span><span class="tag glass" id="state">Loading</span><span class="tag glass" id="who"></span></div>
+    <div class="stats glass" id="stats"></div>
+    <div class="alerts" id="alerts"></div>
+  </div>
+  <div id="session" class="glass" hidden></div>
+  <div id="toasts"></div>
+</div>
+<div id="panel">
+  <div class="tabs"><button data-t="live" class="on" type="button">Live</button><button data-t="runs" type="button">Runs</button><button data-t="queue" type="button">Queue</button>
+    <span class="sp"></span><label title="Keep the newest output in view"><input type="checkbox" id="follow" checked><span>Follow</span></label></div>
+  <div class="pane" id="p-live"><pre id="term"></pre></div>
+  <div class="pane" id="p-runs" hidden></div>
+  <div class="pane" id="p-queue" hidden></div>
+</div>
+<div id="reader" hidden><div class="box">
+  <div class="top"><b id="rd-title"></b><button class="btn sm" id="rd-close" type="button">Close</button></div>
+  <div class="body"><div class="meta" id="rd-meta"></div><pre id="rd-body"></pre></div></div></div>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const Q = new URLSearchParams(location.search);
+if (Q.get("layout") === "tall") document.body.classList.add("tall");
+const KEY = Q.get("key") || "";
+const withKey = u => KEY ? u + (u.includes("?") ? "&" : "?") + "key=" + encodeURIComponent(KEY) : u;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"})[c]);
+const WORD = {passed: "passed", failed: "failed", skipped: "not run", error: "not run", running: "running", queued: "queued"};
+const CLS = {passed: "yes", failed: "no", skipped: "np", error: "np", running: "run", queued: ""};
+
+let bench = null, skew = 0, liveText = "", liveRun = null;
+let flying = [];                                // cards on their way to a tray
+let lastCurrent = null;
+
+// ================= data
+function runner() { return (bench && bench.runners || []).find(r => r.online) || (bench && bench.runners || [])[0] || null; }
+function nowS() { return Date.now() / 1000 + skew; }
+function dur(s) { s = Math.max(0, Math.round(s)); return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : Math.floor(s / 3600) + "h " + Math.floor(s % 3600 / 60) + "m"; }
+function ago(ts) { const s = nowS() - ts; return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : new Date(ts * 1000).toLocaleDateString(); }
+
+function apply(next) {
+  if (next.now) skew = next.now - Date.now() / 1000;
+  const prev = bench; bench = next;
+  const cur = bench.current;
+  if (lastCurrent && (!cur || cur.id !== lastCurrent.id)) {        // the run we were showing just finished
+    const done = (bench.recent || []).find(r => r.id === lastCurrent.id);
+    if (done) {
+      flying.push({run: done, t0: performance.now()});
+      const ok = done.status === "passed";
+      toast(`Task ${done.task_seq} ${WORD[done.status]}` + (done.status === "passed" || done.status === "failed" ? ` (${(done.ms / 1000).toFixed(1)}s)` : ""), ok ? "good" : done.status === "failed" ? "bad" : "");
+    }
+  }
+  if (cur && (!liveRun || liveRun !== cur.id)) { liveRun = cur.id; liveText = cur.text || ""; }
+  else if (cur && cur.text && cur.text.length > liveText.length) liveText = cur.text;
+  lastCurrent = cur ? {id: cur.id} : null;
+  renderHUD(); renderSession(); renderTerm(); renderRuns(); renderQueue();
+}
+function onLog(ev) {
+  if (!bench || !bench.current || ev.run !== bench.current.id) return;
+  if (ev.stage) bench.current.stage = ev.stage;
+  if (ev.text) { liveText = (liveText + ev.text).slice(-60000); appendTerm(ev.text); }
+  renderSession();
+}
+
+// ================= HUD
+function statBox(label, val, frac, level) {
+  return `<div class="st ${level || ""}"><small>${label}</small><b>${val}</b>` + (frac == null ? "" : `<i><u style="width:${Math.round(Math.max(0, Math.min(1, frac)) * 100)}%"></u></i>`) + `</div>`;
+}
+function renderHUD() {
+  const r = runner(), st = r && r.stats || {}, t = bench.today || {};
+  const running = !!bench.current;
+  const s = $("state");
+  s.className = "tag glass " + (!r ? "" : !r.online ? "off" : running ? "run" : "on");
+  s.textContent = !r ? "No test bench yet" : !r.online ? "Offline · last seen " + ago(r.seen) : running ? "Running" : "Idle";
+  $("who").textContent = r ? `${r.name} · ${r.sandbox || "sandbox"}` : "";
+  $("who").hidden = !r;
+  const out = [];
+  if (st.mem_total) { const f = st.mem_used / st.mem_total; out.push(statBox("Memory", `${st.mem_used}<small>/${st.mem_total} MB</small>`, f, f > .9 ? "bad" : f > .75 ? "warn" : "")); }
+  if (st.temp != null) out.push(statBox("CPU temp", `${st.temp}<small>°C</small>`, (st.temp - 30) / 55, st.temp >= 80 ? "bad" : st.temp >= 70 ? "warn" : ""));
+  if (st.load != null) { const f = st.load / (st.cpus || 4); out.push(statBox("Load", st.load.toFixed(2), f, f > 1 ? "bad" : f > .8 ? "warn" : "")); }
+  out.push(statBox("Runs today", t.runs || 0, null));
+  const judged = (t.passed || 0) + (t.failed || 0);
+  if (judged) { const f = t.passed / judged; out.push(statBox("Passing", Math.round(f * 100) + "<small>%</small>", f, f < .4 ? "bad" : f < .7 ? "warn" : "")); }
+  if (st.uptime != null && r && r.online) out.push(statBox("Up", dur(st.uptime), null));
+  $("stats").innerHTML = out.join("");
+  $("stats").hidden = !out.length;
+  const al = [];
+  if (r && !r.online) al.push(`<span class="al">Test bench offline</span>`);
+  if (!r) al.push(`<span class="al fc">No test bench connected: code is reviewed without being run</span>`);
+  if (st.temp >= 80) al.push(`<span class="al">Running hot</span>`);
+  if (st.mem_total && st.mem_used / st.mem_total > .9) al.push(`<span class="al">Low on memory</span>`);
+  if ((bench.queued || []).length && (!r || !r.online)) al.push(`<span class="al fc">${bench.queued.length} waiting to run</span>`);
+  $("alerts").innerHTML = al.join("");
+}
+function renderSession() {
+  const c = bench && bench.current, el = $("session");
+  if (!c) { el.hidden = true; return; }
+  el.hidden = false;
+  const stage = c.stage || "starting";
+  el.innerHTML = `<h4>Task ${c.task_seq} · ${esc(c.title)}</h4><div class="ms">` +
+    `<span class="chip"><b>${esc(c.author || "AI")}</b></span>` +
+    `<span class="chip wait"><span class="d" style="background:var(--cyan)"></span>${esc(stage)}</span>` +
+    `<span class="chip" id="elapsed">${dur(nowS() - (c.started || nowS()))}</span>` +
+    (c.round > 1 ? `<span class="chip">round ${c.round}</span>` : "") + `</div>`;
+}
+function tick() { const e = $("elapsed"); if (e && bench && bench.current) e.textContent = dur(nowS() - (bench.current.started || nowS()));
+  $("clock").textContent = new Date().toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"}); }
+setInterval(tick, 1000);
+
+// ================= the live terminal
+function paint(text) {
+  return esc(text).split("\n").map(l =>
+    /^\$ /.test(l) ? `<span class="cmd">${l}</span>` :
+    /^\[passed/.test(l) ? `<span class="ok">${l}</span>` :
+    /^\[(failed|the bench)/.test(l) ? `<span class="bad">${l}</span>` :
+    /^\[/.test(l) ? `<span class="sys">${l}</span>` : l).join("\n");
+}
+function renderTerm() {
+  const term = $("term");
+  if (!bench.full) { term.innerHTML = `<span class="sys">Sign in to the room to watch the output live.</span>`; return; }
+  if (bench.current) term.innerHTML = paint(liveText) || `<span class="sys">Starting…</span>`;
+  else {
+    const last = (bench.recent || [])[0];
+    term.innerHTML = `<span class="sys">${runner() && runner().online ? "Idle. Waiting for the AIs to hand in code." : "Nothing running."}` +
+      (last ? `\nLast run: task ${last.task_seq} by ${esc(last.author)}, ${WORD[last.status]}, ${ago(last.finished || last.created)}. Open it under Runs.` : "") + `</span>`;
+  }
+  follow();
+}
+function appendTerm(text) {
+  if (!bench.full) return;
+  const term = $("term");
+  if (term.querySelector(".sys") && term.textContent.startsWith("Starting")) term.innerHTML = "";
+  term.insertAdjacentHTML("beforeend", paint(text));
+  follow();
+}
+function follow() { if ($("follow").checked) { const p = $("p-live"); p.scrollTop = p.scrollHeight; } }
+
+// ================= runs and queue
+function renderRuns() {
+  const list = bench.recent || [];
+  $("p-runs").innerHTML = list.map(r => `<div class="rep"><span class="v ${CLS[r.status] || ""}">${WORD[r.status] || r.status}</span>` +
+    `<span>Task ${r.task_seq} · ${esc(r.title)} <span class="hint">by ${esc(r.author || "AI")}</span></span>` +
+    `<button class="btn sm" type="button" data-run="${r.id}">Output</button>` +
+    `<span class="r">${esc(r.project || "")}${r.commit_id ? ` · <code>${esc(r.commit_id)}</code>` : ""}` +
+    `${r.status === "passed" || r.status === "failed" ? ` · ${(r.ms / 1000).toFixed(1)}s` : r.note ? " · " + esc(r.note) : ""} · ${ago(r.finished || r.created)}</span></div>`).join("")
+    || `<p class="hint">No runs yet. When an AI hands in code for a project, it is run here before anyone reviews it.</p>`;
+}
+function renderQueue() {
+  const q = bench.queued || [];
+  $("p-queue").innerHTML = q.length ? q.map((r, i) => `<div class="rep"><span class="v">#${i + 1}</span><span>Task ${r.task_seq} · ${esc(r.title)} <span class="hint">by ${esc(r.author || "AI")}</span></span><span></span></div>`).join("")
+    : `<p class="hint">Nothing waiting.</p>`;
+}
+$("p-runs").onclick = async e => {
+  const b = e.target.closest("[data-run]"); if (!b) return;
+  const r = await fetch(withKey(`/api/alpine/runs/${b.dataset.run}`), {credentials: "same-origin"});
+  const run = r.ok ? await r.json() : null;
+  $("rd-title").textContent = run ? `Task ${run.task_seq} · ${run.title}` : "Run";
+  $("rd-meta").innerHTML = run ? `${esc(run.author)} · ${WORD[run.status] || run.status}` + (run.exit_code != null ? ` · exit ${run.exit_code}` : "") +
+    (run.ms ? ` · ${(run.ms / 1000).toFixed(1)}s` : "") + (run.commit_id ? ` · commit <code>${esc(run.commit_id)}</code>` : "") +
+    (run.command ? `<br><code>$ ${esc(run.command)}</code>` : "") : "";
+  $("rd-body").innerHTML = !run ? "Couldn't load that run." : run.output ? paint(run.output) : bench.full ? `<span class="sys">${esc(run.note || "No output.")}</span>` : `<span class="sys">Sign in to the room to read the output.</span>`;
+  $("reader").hidden = false;
+};
+$("rd-close").onclick = () => { $("reader").hidden = true; };
+$("reader").onclick = e => { if (e.target === $("reader")) $("reader").hidden = true; };
+document.addEventListener("keydown", e => { if (e.key === "Escape") $("reader").hidden = true; });
+document.querySelectorAll(".tabs button").forEach(b => b.onclick = () => {
+  document.querySelectorAll(".tabs button").forEach(x => x.classList.toggle("on", x === b));
+  for (const t of ["live", "runs", "queue"]) $("p-" + t).hidden = t !== b.dataset.t;
+  if (b.dataset.t === "live") follow();
+});
+function toast(text, kind) {
+  const el = document.createElement("div"); el.className = "toast " + (kind || ""); el.textContent = text;
+  $("toasts").prepend(el);
+  while ($("toasts").children.length > 4) $("toasts").lastChild.remove();
+  setTimeout(() => { el.style.opacity = "0"; setTimeout(() => el.remove(), 600); }, kind === "bad" ? 9000 : 5500);
+}
+
+// ================= the scene: the board on its bench, work coming in, results going out
+const cv = $("cv"), cx = cv.getContext("2d");
+let W = 0, H = 0, dpr = 1;
+function resize() { dpr = Math.min(2, devicePixelRatio || 1); W = cv.clientWidth; H = cv.clientHeight; cv.width = W * dpr; cv.height = H * dpr; }
+addEventListener("resize", resize);
+function rr(x, y, w, h, r) { cx.beginPath(); cx.roundRect ? cx.roundRect(x, y, w, h, r) : cx.rect(x, y, w, h); }
+function card(x, y, w, h, label, sub, tone, a = 1) {
+  cx.save(); cx.globalAlpha = a;
+  cx.shadowColor = "rgba(0,0,0,.45)"; cx.shadowBlur = 10; cx.shadowOffsetY = 3;
+  rr(x, y, w, h, 6); cx.fillStyle = "#1c1e22"; cx.fill(); cx.shadowColor = "transparent";
+  cx.strokeStyle = tone; cx.lineWidth = 1; rr(x + .5, y + .5, w - 1, h - 1, 6); cx.stroke();
+  cx.fillStyle = tone; cx.fillRect(x, y + 6, 3, h - 12);
+  cx.fillStyle = "#ecebe7"; cx.font = `600 ${Math.round(h * .3)}px Archivo, sans-serif`; cx.textBaseline = "middle";
+  cx.fillText(label, x + 10, y + h * .36, w - 16);
+  if (sub) { cx.fillStyle = "#8e8c87"; cx.font = `500 ${Math.round(h * .24)}px Archivo, sans-serif`; cx.fillText(sub, x + 10, y + h * .7, w - 16); }
+  cx.restore();
+}
+function layout() {
+  const s = Math.min(W / 760, H / 380, 1.6);
+  const bw = 250 * s, bh = 165 * s;
+  return {s, bw, bh, bx: W / 2 - bw / 2, by: H * .56 - bh / 2, cw: 120 * s, ch: 38 * s};
+}
+function board(L, t, state) {
+  const {bx, by, bw, bh, s} = L;
+  const on = state !== "off", run = state === "run";
+  // glow on the bench under the board
+  if (on) {
+    const g = cx.createRadialGradient(bx + bw / 2, by + bh / 2, 10, bx + bw / 2, by + bh / 2, bw * .95);
+    const pulse = run ? .22 + .1 * Math.sin(t / 260) : .07;
+    g.addColorStop(0, run ? `rgba(108,196,210,${pulse})` : `rgba(143,207,122,${pulse})`); g.addColorStop(1, "rgba(0,0,0,0)");
+    cx.fillStyle = g; cx.fillRect(bx - bw, by - bh, bw * 3, bh * 3);
+  }
+  // the board
+  cx.save(); cx.globalAlpha = on ? 1 : .45;
+  cx.shadowColor = "rgba(0,0,0,.6)"; cx.shadowBlur = 24 * s; cx.shadowOffsetY = 10 * s;
+  rr(bx, by, bw, bh, 9 * s); cx.fillStyle = "#1d5a3a"; cx.fill(); cx.shadowColor = "transparent";
+  cx.strokeStyle = "rgba(233,196,106,.25)"; cx.lineWidth = 1; cx.stroke();
+  // traces
+  cx.strokeStyle = "rgba(233,196,106,.13)"; cx.lineWidth = 1.2 * s;
+  for (let i = 0; i < 9; i++) { cx.beginPath(); const yy = by + bh * (.3 + i * .065); cx.moveTo(bx + bw * .12, yy); cx.lineTo(bx + bw * (.35 + (i % 3) * .05), yy); cx.lineTo(bx + bw * (.42 + (i % 3) * .05), yy + 10 * s); cx.lineTo(bx + bw * .62, yy + 10 * s); cx.stroke(); }
+  // mounting holes
+  cx.fillStyle = "#c9a85a";
+  for (const [hx, hy] of [[.05, .08], [.72, .08], [.05, .92], [.72, .92]]) { cx.beginPath(); cx.arc(bx + bw * hx, by + bh * hy, 5 * s, 0, 7); cx.fill(); cx.fillStyle = "#0b0d10"; cx.beginPath(); cx.arc(bx + bw * hx, by + bh * hy, 2.6 * s, 0, 7); cx.fill(); cx.fillStyle = "#c9a85a"; }
+  // GPIO header
+  for (let i = 0; i < 20; i++) for (let j = 0; j < 2; j++) { cx.fillStyle = "#15171a"; cx.fillRect(bx + bw * .1 + i * bw * .029, by + 6 * s + j * 7 * s, 5.5 * s, 5.5 * s); cx.fillStyle = "#c9a85a"; cx.fillRect(bx + bw * .1 + i * bw * .029 + 1.8 * s, by + 6 * s + j * 7 * s + 1.8 * s, 2 * s, 2 * s); }
+  // SoC and RAM
+  rr(bx + bw * .3, by + bh * .38, bw * .2, bw * .2, 3 * s); cx.fillStyle = "#2a2d31"; cx.fill();
+  cx.fillStyle = "#8e8c87"; cx.font = `700 ${9 * s}px "Space Mono", monospace`; cx.textAlign = "center"; cx.fillText("ALPINE", bx + bw * .4, by + bh * .38 + bw * .1 + 3 * s); cx.textAlign = "left";
+  rr(bx + bw * .3, by + bh * .78, bw * .2, bh * .1, 2 * s); cx.fillStyle = "#24272b"; cx.fill();
+  // USB and ethernet on the right edge
+  for (const [yy, hh] of [[.08, .22], [.36, .22], [.66, .26]]) { rr(bx + bw * .8, by + bh * yy, bw * .23, bh * hh, 2 * s); cx.fillStyle = yy > .6 ? "#9aa0a6" : "#b9bec4"; cx.fill(); cx.fillStyle = "#3a3d42"; cx.fillRect(bx + bw * .83, by + bh * (yy + hh * .3), bw * .17, bh * hh * .4); }
+  cx.restore();
+  // LEDs: power steady, activity flickers while running, slow heartbeat when idle
+  const lx = bx + bw * .08, ly = by + bh * .62;
+  const act = !on ? 0 : run ? (Math.sin(t / 37) + Math.sin(t / 91) > .4 ? 1 : .15) : (t % 2400 < 120 || (t % 2400 > 260 && t % 2400 < 380) ? 1 : .12);
+  for (const [i, col, lvl] of [[0, "239,111,108", on ? 1 : .1], [1, "143,207,122", act]]) {
+    cx.fillStyle = `rgba(${col},${lvl})`; cx.shadowColor = `rgba(${col},${lvl})`; cx.shadowBlur = 10 * s * lvl;
+    cx.beginPath(); cx.arc(lx, ly + i * 12 * s, 3.4 * s, 0, 7); cx.fill(); cx.shadowBlur = 0;
+  }
+}
+function tray(x, y, w, h, n, tone, label, s) {
+  rr(x, y, w, h, 8 * s); cx.fillStyle = "rgba(255,255,255,.025)"; cx.fill();
+  cx.strokeStyle = tone.replace("1)", ".35)"); cx.setLineDash([4 * s, 4 * s]); cx.stroke(); cx.setLineDash([]);
+  const shown = Math.min(n, 10);
+  for (let i = 0; i < shown; i++) { rr(x + 10 * s, y + h - 14 * s - i * 6 * s, w - 20 * s, 9 * s, 3 * s); cx.fillStyle = tone.replace("1)", (.25 + .06 * i).toFixed(2) + ")"); cx.fill(); }
+  cx.fillStyle = tone; cx.font = `600 ${12 * s}px Archivo, sans-serif`; cx.textAlign = "center";
+  cx.fillText(`${label} · ${n}`, x + w / 2, y - 9 * s); cx.textAlign = "left";
+}
+function frame(t) {
+  cx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cx.fillStyle = "#0a0d11"; cx.fillRect(0, 0, W, H);
+  // dot grid
+  cx.fillStyle = "rgba(255,255,255,.045)";
+  for (let x = 12; x < W; x += 22) for (let y = 12; y < H; y += 22) cx.fillRect(x, y, 1.2, 1.2);
+  if (!bench) { requestAnimationFrame(frame); return; }
+  const L = layout(), {s, bx, by, bw, bh, cw, ch} = L;
+  const r = runner(), state = !r || !r.online ? "off" : bench.current ? "run" : "idle";
+  // the bench top
+  const top = by + bh * .5;
+  const g = cx.createLinearGradient(0, top - 40 * s, 0, H); g.addColorStop(0, "rgba(255,255,255,0)"); g.addColorStop(.25, "rgba(255,255,255,.03)"); g.addColorStop(1, "rgba(255,255,255,.01)");
+  cx.fillStyle = g; cx.fillRect(0, top - 40 * s, W, H);
+  // wires: inbox -> board -> trays
+  cx.strokeStyle = "rgba(108,196,210,.18)"; cx.lineWidth = 1.5 * s; cx.setLineDash([3 * s, 6 * s]); cx.lineDashOffset = state === "run" ? -t / 40 : 0;
+  cx.beginPath(); cx.moveTo(bx - 140 * s + cw, by + bh / 2); cx.lineTo(bx, by + bh / 2); cx.moveTo(bx + bw * 1.03, by + bh * .3); cx.lineTo(bx + bw + 115 * s, by + bh * .1); cx.moveTo(bx + bw * 1.03, by + bh * .7); cx.lineTo(bx + bw + 115 * s, by + bh * .95); cx.stroke();
+  cx.setLineDash([]);
+  board(L, t, state);
+  // inbox: what's waiting
+  const q = bench.queued || [], ix = bx - 160 * s - cw * .3;
+  cx.fillStyle = "#8e8c87"; cx.font = `600 ${12 * s}px Archivo, sans-serif`; cx.fillText(`Handed in · ${q.length}`, ix, by - 9 * s);
+  q.slice(0, 4).forEach((r, i) => card(ix, by + i * (ch + 8 * s), cw, ch, `Task ${r.task_seq}`, r.author, "rgba(233,196,106,.8)", 1 - i * .15));
+  if (!q.length) { rr(ix, by, cw, ch, 6); cx.strokeStyle = "rgba(255,255,255,.07)"; cx.setLineDash([4, 4]); cx.stroke(); cx.setLineDash([]); }
+  // the run on the board
+  const c = bench.current;
+  if (c) {
+    const yy = by - ch - 14 * s + Math.sin(t / 500) * 3 * s, xx = bx + bw / 2 - cw * .65;
+    card(xx, yy, cw * 1.3, ch * 1.05, `Task ${c.task_seq} · ${c.title}`, `${c.author || "AI"} · ${c.stage || "starting"}`, "rgba(108,196,210,1)");
+    // the scan line over the board
+    const sx = bx + ((t / 9) % bw);
+    const sg = cx.createLinearGradient(sx - 30 * s, 0, sx, 0); sg.addColorStop(0, "rgba(108,196,210,0)"); sg.addColorStop(1, "rgba(108,196,210,.35)");
+    cx.fillStyle = sg; cx.fillRect(sx - 30 * s, by, 30 * s, bh);
+  }
+  // trays
+  const t2 = bench.today || {};
+  const tx = bx + bw + 115 * s, tw = 120 * s, th = 78 * s;
+  tray(tx, by - th * .55, tw, th, t2.passed || 0, "rgba(143,207,122,1)", "Passed", s);
+  tray(tx, by + bh - th * .45, tw, th, t2.failed || 0, "rgba(239,111,108,1)", "Failed", s);
+  // results flying to their tray
+  flying = flying.filter(f => t - f.t0 < 1100);
+  for (const f of flying) {
+    const k = Math.min(1, (t - f.t0) / 900), e = 1 - Math.pow(1 - k, 3);
+    const ok = f.run.status === "passed", bad = f.run.status === "failed";
+    const x0 = bx + bw / 2 - cw / 2, y0 = by - ch - 14 * s;
+    const x1 = tx + (tw - cw) / 2, y1 = ok ? by - th * .3 : bad ? by + bh - th * .2 : by + bh / 2;
+    card(x0 + (x1 - x0) * e, y0 + (y1 - y0) * e - Math.sin(e * Math.PI) * 40 * s, cw, ch, `Task ${f.run.task_seq}`, WORD[f.run.status],
+      ok ? "rgba(143,207,122,1)" : bad ? "rgba(239,111,108,1)" : "rgba(233,196,106,1)", 1 - Math.max(0, k - .85) * 6);
+  }
+  if (state === "off") {
+    cx.fillStyle = "rgba(10,10,14,.35)"; cx.fillRect(0, 0, W, H);
+    cx.fillStyle = "#ecebe7"; cx.font = `600 ${16 * s}px Archivo, sans-serif`; cx.textAlign = "center";
+    cx.fillText(r ? "The test bench is offline" : "No test bench connected yet", W / 2, by + bh + 46 * s);
+    cx.fillStyle = "#8e8c87"; cx.font = `400 ${12.5 * s}px Archivo, sans-serif`;
+    cx.fillText("Handed-in code is reviewed without being run until it's back.", W / 2, by + bh + 66 * s); cx.textAlign = "left";
+  }
+  requestAnimationFrame(frame);
+}
+
+// ================= feed
+async function load() {
+  const r = await fetch(withKey("/api/alpine"), {credentials: "same-origin"});
+  if (!r.ok) { $("state").textContent = "Couldn't reach the room"; return false; }
+  apply(await r.json());
+  return true;
+}
+function live() {
+  const es = new EventSource(withKey("/api/stream"));
+  es.addEventListener("alpine", e => apply(JSON.parse(e.data)));
+  es.addEventListener("alpine_log", e => onLog(JSON.parse(e.data)));
+  es.onerror = () => { es.close(); setTimeout(() => load().then(live), 5000); };
+}
+resize(); requestAnimationFrame(frame); tick();
+load().then(ok => {
+  live();
+  setInterval(() => { if (!bench || !bench.full) load(); }, 15000);   // guests don't get the live feed: refresh now and then
+});
+</script>
+</body>
+</html>
