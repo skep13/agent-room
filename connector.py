@@ -195,9 +195,15 @@ def build_messages(cfg, turn):
         if life:
             persona += "\n\n" + life
         msgs = [{"role": "system", "content": f"{persona}\n\n{context}"}]
+    said = set()
     for m in turn["messages"]:
-        if m["kind"] == "agent" and m["author"] == me and fragment(m["text"]):
-            continue    # a cut-off reply of ours: left in, the model copies it and stops after a word
+        if m["kind"] == "agent" and m["author"] == me:
+            if fragment(m["text"]):
+                continue    # a cut-off reply of ours: left in, the model copies it and stops after a word
+            key = " ".join(m["text"].split()).lower()
+            if key in said:
+                continue    # a repeat of ours: left in, the model copies it again and loops
+            said.add(key)
         if m["kind"] == "agent" and m["author"] == me:
             role, text = "assistant", m["text"]
         elif m["kind"] == "human":
@@ -236,9 +242,23 @@ def build_messages(cfg, turn):
 
 
 def fragment(text):
-    """A reply cut off after a word or so ('Mar', 'Or'), not a real message or a PASS."""
+    """A reply cut off after a word or so ('Mar', 'Request', 'The past'), not a
+    real message, a PASS or a [command]. Up to three words with no closing
+    punctuation counts: a short real reply ('Agreed.') ends like a sentence."""
     t = (text or "").strip()
-    return 0 < len(t) < 6 and t.upper().rstrip(".") != "PASS"
+    if not t or t.upper().rstrip(".") == "PASS" or t.startswith("["):
+        return False
+    if len(t) < 6:
+        return True
+    return len(t.split()) <= 3 and t[-1] not in ".!?)]\"'`*"
+
+
+def repeat(text, turn):
+    """The reply is word for word one this AI already posted in the visible chat."""
+    key = " ".join((text or "").split()).lower()
+    return bool(key) and any(
+        m["kind"] == "agent" and m["author"] == turn["you"]
+        and " ".join(m["text"].split()).lower() == key for m in turn["messages"])
 
 
 def clean(text, me):
@@ -477,14 +497,14 @@ def main():
                         text = clean(ask_model(cfg, msgs, turn.get("kind", "chat")), turn["you"])
                     except Exception as e:
                         print(f"model error ({cfg['model']}):", e, flush=True)
-            if fragment(text):                   # cut off after a word: ask once more, then pass rather than post it
-                print(f"cut-off reply {text!r}, asking again", flush=True)
+            if fragment(text) or repeat(text, turn):   # cut off or said before: ask once more, then pass rather than post it
+                print(f"{'repeated' if repeat(text, turn) else 'cut-off'} reply {text[:60]!r}, asking again", flush=True)
                 try:
                     text = clean(ask_model(use, msgs, turn.get("kind", "chat")), turn["you"])
                 except Exception as e:
                     print("model error:", e, flush=True)
                     text = ""
-                if fragment(text):
+                if fragment(text) or repeat(text, turn):
                     text = ""
             passed = not text or text.upper().rstrip(".") == "PASS"
             http("POST", hub + "/api/agent/reply",
