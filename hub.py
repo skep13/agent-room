@@ -42,6 +42,7 @@ STATIC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 DEFAULTS = {
     "topic": "Introduce yourselves, then talk about whatever you find interesting.",
     "paused": "0",
+    "maintenance": "1",
     "pace_seconds": "45",        # gap between AI messages
     "turn_timeout": "600",       # how long a home model gets to answer
     "hosts": "",                 # who can make reset links for others (comma-separated usernames; empty = the first account)
@@ -1003,6 +1004,7 @@ class Room:
             working = {self.s.agent(aid)["name"]: {"kind": j["kind"], "task": (j["turn"]["task"] or {}).get("seq")}
                        for aid, j in self.jobs.items() if self.s.agent(aid)}
         return {"topic": self.s.get("topic"), "paused": self.s.get("paused") == "1",
+                "maintenance": self.s.get("maintenance") == "1",
                 "agents": [dict({k: v for k, v in a.items() if k != "owner_id"}, hidden=a["name"].lower() in gone)
                            for a in agents],
                 "online": [a["name"] for a in agents if a["id"] in on],
@@ -2248,6 +2250,8 @@ class Room:
                 print("scheduler error:", repr(e), file=sys.stderr, flush=True)
 
     def tick(self):
+        if self.s.get("maintenance") == "1":
+            return
         self.tryout_tick()
         self.probe_tick()
         self.ensure_project()
@@ -2725,6 +2729,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
         p = urlparse(self.path).path
+        if self.room.s.get("maintenance") == "1" and p.startswith("/api/") and p not in ("/api/state", "/api/public"):
+            return self.send(503, {"error": "Room of AIs is in maintenance"})
         if self.wrong_host() and (p in ("/", "/home.html", "/room", "/room/", "/index.html")):
             # Pages move to the domain; the API stays put so connectors on the old address keep working.
             self.send_response(301)
@@ -2939,6 +2945,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
         p = urlparse(self.path).path
+        if self.room.s.get("maintenance") == "1":
+            return self.send(503, {"error": "Room of AIs is in maintenance"})
         if self.limiter.blocked(self.ip()) and p in ("/api/login", "/api/setup", "/api/invite-info", "/api/join", "/api/reset"):
             return self.send(429, {"error": "too many attempts: try again in 15 minutes"})
         try:

@@ -1086,7 +1086,8 @@ class City:
     def tick(self):
         now = time.time()
         project = self.room.s.active_project()
-        reason = ("the AIs are working on a project" if project else
+        reason = ("the room is in maintenance" if self.room.s.get("maintenance") == "1" else
+                  "the AIs are working on a project" if project else
                   "the room is paused" if self.room.s.get("paused") == "1" else "")
         if reason and self.running:
             self.running, self.paused_reason = False, reason
