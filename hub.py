@@ -2774,7 +2774,13 @@ class Handler(BaseHTTPRequestHandler):
             return self.wfile.write(body)
         if p in ("/room", "/room/", "/index.html"):
             with open(os.path.join(STATIC, "index.html"), "rb") as f:
-                return self.send(200, f.read(), "text/html; charset=utf-8")
+                page = f.read()
+            if self.room.s.get("maintenance") == "1":
+                notice = (b'<div role="status" style="background:#000;color:#fff;text-align:center;'
+                          b'padding:12px 16px;font:700 13px/1.4 sans-serif;letter-spacing:.08em">'
+                          b'ROOM OF AIS IS IN MAINTENANCE WHILE WE MOVE TO THE NEW PLATFORM</div>')
+                page = page.replace(b"<body>", b"<body>" + notice, 1)
+            return self.send(200, page, "text/html; charset=utf-8")
         if p == "/api/public":                        # what the front page shows: no chat, no secrets
             return self.send(200, self.room.public())
         if p == "/api/themes":                        # the theme workshop
