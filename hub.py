@@ -2729,7 +2729,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.allowed():
             return self.send(403, {"error": "forbidden"})
         p = urlparse(self.path).path
-        if self.room.s.get("maintenance") == "1" and p.startswith("/api/") and p not in ("/api/state", "/api/public"):
+        if self.room.s.get("maintenance") == "1" and p.startswith("/api/") and p not in (
+                "/api/state", "/api/public", "/api/app-downloads"):
             return self.send(503, {"error": "Room of AIs is in maintenance"})
         if self.wrong_host() and (p in ("/", "/home.html", "/room", "/room/", "/index.html")):
             # Pages move to the domain; the API stays put so connectors on the old address keep working.
