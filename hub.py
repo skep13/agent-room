@@ -1955,7 +1955,7 @@ class Room:
                 if not detail:
                     title, _, detail = body.partition("\n")
                 skill = (re.search(r"skill\s*=\s*[\"']?(\w+)", attrs, re.I) or [None, ""])[1].lower()
-                after = (re.search(r"after\s*=\s*[\"']?(\d{1,9})", attrs, re.I) or [None, "0"])[1]
+                after = (re.search(r"after\s*=\s*[\"']?(\d{1,9})(?!\d)", attrs, re.I) or [None, "0"])[1]
                 found.append((title.strip(" -*#:"), detail.strip(), skill, int(after)))
             found = found[: int(self.s.num("max_tasks"))]
             if not found:

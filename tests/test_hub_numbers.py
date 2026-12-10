@@ -24,6 +24,12 @@ class HugeNumbersInReplies(unittest.TestCase):
         self.room.finish_job(job, self.agent, f"[task skill=coding after={HUGE_NUMBER}] Build it :: all of it", False)
         self.assertEqual([t["title"] for t in self.store.tasks(self.pid)], ["Build it"])
 
+    def test_long_after_number_is_not_cut_down_to_its_first_digits(self):
+        job = {"kind": "plan", "project_id": self.pid, "task_id": None}
+        plan = "[task skill=coding] First :: one\n[task skill=coding after=0000000012345] Second :: two"
+        self.room.finish_job(job, self.agent, plan, False)
+        self.assertEqual([t["after"] for t in self.store.tasks(self.pid)], [0, 0])
+
     def test_verdict_with_a_huge_idea_number_is_ignored(self):
         job = {"kind": "novelty", "project_id": self.pid, "task_id": None, "round": 1, "step": "check", "idea_ids": []}
         self.room.finish_job(job, self.agent, f"[new idea={HUGE_NUMBER}] looks new", False)
