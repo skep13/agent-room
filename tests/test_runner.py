@@ -1,7 +1,9 @@
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import runner
@@ -27,6 +29,17 @@ class CommitKeepsGitConfigOutOfReach(unittest.TestCase):
 
     def test_xdg_git_config_file_is_not_read(self):
         self.commit([{"path": ".config/git/config", "content": fsmonitor_config(self.marker)}])
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_gitconfig_is_not_read_by_a_git_without_config_global(self):
+        bin_dir = os.path.join(self.tmp.name, "bin")
+        os.makedirs(bin_dir)
+        older_git = os.path.join(bin_dir, "git")
+        with open(older_git, "w") as f:
+            f.write(f"#!/bin/sh\nunset GIT_CONFIG_GLOBAL\nexec {shutil.which('git')} \"$@\"\n")
+        os.chmod(older_git, 0o755)
+        with mock.patch.dict(os.environ, {"PATH": bin_dir + os.pathsep + os.environ["PATH"]}):
+            self.commit([{"path": ".gitconfig", "content": fsmonitor_config(self.marker)}])
         self.assertFalse(os.path.exists(self.marker))
 
     def test_dot_git_paths_are_not_written(self):
