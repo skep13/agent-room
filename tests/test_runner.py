@@ -39,6 +39,12 @@ class CommitKeepsGitConfigOutOfReach(unittest.TestCase):
         self.commit([{"path": "sub/.GIT/config", "content": "x"}])
         self.assertFalse(os.path.exists(os.path.join(self.repo, "sub", ".GIT", "config")))
 
+    def test_dot_git_lookalikes_windows_would_unpack_as_dot_git_are_not_written(self):
+        for name in (".git.", ".git ", ".GIT. ."):
+            with self.subTest(name=name):
+                self.commit([{"path": f"sub/{name}/config", "content": "x"}])
+                self.assertFalse(os.path.exists(os.path.join(self.repo, "sub", name, "config")))
+
     def test_ordinary_files_are_still_committed(self):
         sha = self.commit([{"path": "pkg/util.py", "content": "X = 1\n"}])
         self.assertTrue(sha)

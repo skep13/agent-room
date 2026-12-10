@@ -1901,7 +1901,7 @@ class Room:
         path = posixpath.normpath(path.strip().strip("/").replace("\\", "/"))
         if not PATH_RE.match(path) or path.startswith("..") or "/../" in f"/{path}/" or path in (".", ""):
             return None
-        if ".git" in path.lower().split("/"):
+        if any(part.rstrip(" .").lower() == ".git" for part in path.split("/")):
             return None
         return path
 

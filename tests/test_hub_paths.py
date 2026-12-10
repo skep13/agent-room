@@ -14,7 +14,8 @@ class ProjectFilePaths(unittest.TestCase):
         self.room = hub.Room(hub.Store(os.path.join(self.tmp.name, "room.db")))
 
     def test_git_internals_are_refused(self):
-        for path in (".git/config", ".GIT/config", "src/.git/hooks/pre-commit", "/.git/HEAD"):
+        for path in (".git/config", ".GIT/config", "src/.git/hooks/pre-commit", "/.git/HEAD",
+                     ".git./config", ".git /config", "a/.git. ./hooks/x", "a/.GIT."):
             with self.subTest(path=path):
                 self.assertIsNone(self.room.clean_path(path))
 

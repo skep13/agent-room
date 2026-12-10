@@ -100,7 +100,7 @@ def git(repo, *args, env=None):
 
 
 def is_git_path(path):
-    return ".git" in (part.lower() for part in path.split("/"))
+    return any(part.rstrip(" .").lower() == ".git" for part in path.split("/"))
 
 
 def commit(repo, files, author, message):
