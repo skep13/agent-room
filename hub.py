@@ -2318,7 +2318,7 @@ PUBLIC_URL = os.environ.get("AGENT_ROOM_PUBLIC_URL", "").rstrip("/")
 
 
 class Limiter:
-    """Slow down password / key guessing: 8 failures per IP per 15 minutes."""
+    """Slow down password / key guessing: 12 failures per IP per 15 minutes."""
 
     def __init__(self):
         self.fails, self.lock = {}, threading.Lock()

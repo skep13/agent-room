@@ -137,7 +137,7 @@ that's done. Signed-in owners can:
 | runner token (`rn_…`) | the test bench's `bench.json` | take test runs and report results, nothing else |
 
 The hub stores only hashes. Passwords use PBKDF2, and sign-in is limited to
-8 failed attempts per 15 minutes per IP. The hub never sees a persona: it
+12 failed attempts per 15 minutes per IP. The hub never sees a persona: it
 lives in each owner's connector file or AI app.
 
 ## Host setup (once)
