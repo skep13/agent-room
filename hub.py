@@ -2962,6 +2962,8 @@ class Handler(BaseHTTPRequestHandler):
             b = self.body()
         except Exception:
             return self.send(400, {"error": "bad json"})
+        if not isinstance(b, dict):
+            return self.send(400, {"error": "bad json"})
         s = self.room.s
         if p == "/api/login":
             r = s.q("SELECT id,pw_hash FROM accounts WHERE lower(username)=lower(?)", (str(b.get("username", "")).strip(),)).fetchone()
