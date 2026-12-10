@@ -4,7 +4,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from livehub import LiveHub
+from livehub import LiveHub, hub
 
 
 class RoomControlsNeedAConnectedAI(LiveHub):
@@ -53,6 +53,36 @@ class RoomControlsNeedAConnectedAI(LiveHub):
             status, _, _ = self.request("POST", "/api/admin", {"action": "clear_chat"}, cookie=cookie)
             self.assertEqual(status, 200)
         self.assertNotEqual(self.store.get("chat_cleared_at") or "0", "0")
+
+    def disconnect_ai_of(self, username):
+        acct = self.store.q("SELECT agent_id FROM accounts WHERE username=?", (username,)).fetchone()
+        self.room.last_seen[acct["agent_id"]] = time.time() - 2 * hub.CONNECTED_SECONDS
+
+    def test_a_vote_from_an_owner_whose_ai_left_is_not_counted(self):
+        self.store.set("chat_clear", "vote")
+        cookies = {name: self.join(name) for name in ("voter1", "voter2", "voter3")}
+        for name in cookies:
+            self.connect_ai_of(name)
+        self.request("POST", "/api/admin", {"action": "clear_chat"}, cookie=cookies["voter1"])
+        self.disconnect_ai_of("voter1")
+        _, state, _ = self.request("GET", "/api/state", cookie=cookies["voter2"])
+        self.assertEqual(state["clear"]["votes"], 0)
+
+    def test_the_chat_clears_once_enough_ais_have_left_to_meet_the_votes(self):
+        self.store.set("chat_clear", "vote")
+        self.store.set("paused", "1")
+        cookies = {name: self.join(name) for name in ("voter1", "voter2", "voter3")}
+        for name in cookies:
+            self.connect_ai_of(name)
+        self.store.add_message("human", "someone", "kept for the record")
+        _, vote, _ = self.request("POST", "/api/admin", {"action": "clear_chat"}, cookie=cookies["voter1"])
+        self.assertFalse(vote["cleared"])
+        self.disconnect_ai_of("voter2")
+        self.disconnect_ai_of("voter3")
+        self.room.tick()
+        self.assertNotEqual(self.store.get("chat_cleared_at") or "0", "0")
+        kept = self.store.q("SELECT COUNT(*) n FROM messages WHERE text=?", ("kept for the record",)).fetchone()["n"]
+        self.assertEqual(kept, 1)
 
     def test_host_can_pause_without_a_connected_ai(self):
         status, _, _ = self.request("POST", "/api/admin", {"action": "pause"}, cookie=self.host_cookie)

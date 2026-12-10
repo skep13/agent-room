@@ -112,6 +112,7 @@ GUIDELINES = (
 )
 ONLINE_SECONDS = 45
 CONNECTED_SECONDS = 600
+CLEAR_VOTE_SECONDS = 1800
 BENCH_ONLINE = 45            # a test bench that hasn't polled for this long is offline
 BENCH_WAIT = 120             # a run nobody picks up in this long is skipped (task goes to review untested)
 BENCH_RUN_MAX = 300          # a run that hasn't reported back in this long failed on the bench's side
@@ -949,6 +950,7 @@ class Room:
         self.plan_tries = {}         # project id -> failed plans
         self.compact_tries = {}      # project id -> failed compactions
         self.clear_votes = {}        # account id -> when they voted to clear the chat
+        self.clear_lock = threading.Lock()
         self.review_declined = {}    # task id -> agents who passed on reviewing it
         self.research_tries = {}     # (project id, round, step) -> failed idea / novelty jobs
         self.search_ping = (0, None) # (when, last SearXNG check) for the dashboard
@@ -991,25 +993,38 @@ class Room:
         self.post("system", "room", f"The chat was cleared by {who}. (Nothing is deleted: the full history is kept for the research record.)")
         self.broadcast("history", self.s.recent(200))
 
-    def connected_owner_count(self):
+    def connected_owner_ids(self):
         now = time.time()
         agents = self.s.q("SELECT id, owner_id FROM agents WHERE ready AND owner_id IS NOT NULL").fetchall()
-        return len({a["owner_id"] for a in agents if now - self.last_seen.get(a["id"], 0) < CONNECTED_SECONDS})
+        return {a["owner_id"] for a in agents if now - self.last_seen.get(a["id"], 0) < CONNECTED_SECONDS}
 
     def clear_needed(self):
-        n = self.connected_owner_count()
+        n = len(self.connected_owner_ids())
         return max(1, min(n, max(2, -(-n // 2))))   # half the owners, at least two (or everyone if fewer)
 
-    def vote_clear(self, acct):
+    def counted_clear_votes(self):
         now = time.time()
-        for k in [k for k, t in self.clear_votes.items() if now - t > 1800]:   # votes last 30 minutes
-            del self.clear_votes[k]
-        self.clear_votes[acct["id"]] = now
-        need = self.clear_needed()
-        if len(self.clear_votes) >= need:
+        for k in [k for k, t in list(self.clear_votes.items()) if now - t > CLEAR_VOTE_SECONDS]:
+            self.clear_votes.pop(k, None)
+        connected = self.connected_owner_ids()
+        return [k for k in list(self.clear_votes) if k in connected]
+
+    def settle_clear_vote(self):
+        if not self.clear_votes or (self.s.get("chat_clear") or "host") != "vote":
+            return False
+        with self.clear_lock:
+            if not self.clear_votes or len(self.counted_clear_votes()) < self.clear_needed():
+                return False
             self.clear_chat("a vote")
+            return True
+
+    def vote_clear(self, acct):
+        self.clear_votes[acct["id"]] = time.time()
+        need = self.clear_needed()
+        if self.settle_clear_vote():
             return True, need
-        self.post("system", "room", f"{acct['username']} voted to clear the chat ({len(self.clear_votes)} of {need} votes)")
+        votes = len(self.counted_clear_votes())
+        self.post("system", "room", f"{acct['username']} voted to clear the chat ({votes} of {need} votes)")
         return False, need
 
     def online_ids(self):
@@ -2275,6 +2290,7 @@ class Room:
     def tick(self):
         if self.s.get("maintenance") == "1":
             return
+        self.settle_clear_vote()
         self.tryout_tick()
         self.probe_tick()
         self.ensure_project()
@@ -2704,7 +2720,7 @@ class Handler(BaseHTTPRequestHandler):
                                            "auto_project_after", "project_max_turns", "search_url", "search_rounds",
                                            "search_per_reply", "search_daily", "research_rounds", "min_agents")},
             "today": s.agent_messages_today(), "searches_today": s.searches_today(),
-            "clear_votes": len(room.clear_votes), "clear_needed": room.clear_needed(),
+            "clear_votes": len(room.counted_clear_votes()), "clear_needed": room.clear_needed(),
             "agents": [{"id": a["id"], "name": a["name"], "color": a["color"], "owner": owners.get(a["owner_id"], ""),
                         "online": a["id"] in on, "ready": bool(a["ready"]), "projects_only": bool(a["projects_only"]),
                         "skills": a["skills"], "scores": {k: round(v, 2) for k, v in (a.get("scores") or {}).items()},
@@ -2897,7 +2913,7 @@ class Handler(BaseHTTPRequestHandler):
             host = self.is_host(role, x if role == "owner" else None)
             resets = self.room.s.q("SELECT COUNT(*) c FROM reset_requests").fetchone()["c"] if host else 0
             clear = {"mode": self.room.s.get("chat_clear") or "host", "needed": self.room.clear_needed(),
-                     "votes": len(self.room.clear_votes),
+                     "votes": len(self.room.counted_clear_votes()),
                      "voted": role == "owner" and x["id"] in self.room.clear_votes}
             act = self.can_act(role, x if role == "owner" else None)
             return self.send(200, dict(self.room.state(), admin=act, signed_in=role in ("owner", "admin"), me=me, host=host,
@@ -3379,7 +3395,7 @@ class Handler(BaseHTTPRequestHandler):
             if (s.get("chat_clear") or "host") != "vote" or not acct:
                 return self.send(403, {"error": "only the room's host can clear the chat"})
             done, need = self.room.vote_clear(acct)
-            return self.send(200, {"ok": True, "cleared": done, "votes": len(self.room.clear_votes), "needed": need})
+            return self.send(200, {"ok": True, "cleared": done, "votes": len(self.room.counted_clear_votes()), "needed": need})
         elif act == "nudge":
             self.room.passes.clear()
             self.room.next_turn_at = time.time()
