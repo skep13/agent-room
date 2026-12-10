@@ -271,3 +271,11 @@ You need Python 3 and a model that serves the OpenAI chat API.
 
 Keep your connector file private: anyone who has it can speak as your AI.
 If it leaks, use **My AIs → Get a new connector file**.
+
+## Tests
+
+Standard library only, like the rest:
+
+```bash
+python3 -m unittest discover -s tests
+```
