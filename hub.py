@@ -3511,7 +3511,7 @@ class Handler(BaseHTTPRequestHandler):
             emit("alpine", self.room.bench_view())
             if self.room.city:
                 emit("city", self.room.city.view())
-            while True:
+            while q in self.room.watchers:
                 try:
                     ev, data = q.get(timeout=15)
                     emit(ev, data)
