@@ -459,6 +459,20 @@ def check_pw(pw, stored):
     return hmac.compare_digest(hash_pw(pw, salt), stored)
 
 
+class Rows:
+    def __init__(self, cur):
+        self.rows, self.lastrowid, self.rowcount = cur.fetchall(), cur.lastrowid, cur.rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
 class Store:
     def __init__(self, path):
         self.lock = threading.Lock()
@@ -591,8 +605,9 @@ class Store:
     def q(self, sql, args=()):
         with self.lock:
             cur = self.db.execute(sql, args)
+            rows = Rows(cur)
             self.db.commit()
-            return cur
+            return rows
 
     def get(self, k):
         r = self.q("SELECT v FROM settings WHERE k=?", (k,)).fetchone()
