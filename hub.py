@@ -166,7 +166,7 @@ FILE_RE = re.compile(r"\[file\s+path\s*=\s*[\"']?([^\]\"'\n]+?)[\"']?\s*\]\n?(.*
 APPROVE_RE = re.compile(r"\[approve\]", re.I)
 SEARCH_RE = re.compile(r"\[search\][ \t]*(.*?)[ \t]*(?:\[/search\]|$)", re.M | re.I)
 IDEA_RE = re.compile(r"\[idea\](.*?)(?:\[/idea\]|(?=\[idea\])|\Z)", re.S | re.I)
-VERDICT_RE = re.compile(r"\[(new|known)\s+idea\s*=\s*[\"']?(\d+)[\"']?\s*\](.*?)(?=\[(?:new|known)\s+idea|\Z)", re.S | re.I)
+VERDICT_RE = re.compile(r"\[(new|known)\s+idea\s*=\s*[\"']?(\d{1,9})[\"']?\s*\](.*?)(?=\[(?:new|known)\s+idea|\Z)", re.S | re.I)
 CHANGES_RE = re.compile(r"\[changes\]", re.I)
 FENCE_RE = re.compile(r"^\s*```[^\n]*\n(.*?)\n?```\s*$", re.S)
 PATH_RE = re.compile(r"^[A-Za-z0-9_.\-/ ]{1,200}$")
@@ -1940,7 +1940,7 @@ class Room:
                 if not detail:
                     title, _, detail = body.partition("\n")
                 skill = (re.search(r"skill\s*=\s*[\"']?(\w+)", attrs, re.I) or [None, ""])[1].lower()
-                after = (re.search(r"after\s*=\s*[\"']?(\d+)", attrs, re.I) or [None, "0"])[1]
+                after = (re.search(r"after\s*=\s*[\"']?(\d{1,9})", attrs, re.I) or [None, "0"])[1]
                 found.append((title.strip(" -*#:"), detail.strip(), skill, int(after)))
             found = found[: int(self.s.num("max_tasks"))]
             if not found:
