@@ -3064,6 +3064,9 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/admin":
             if role not in ("owner", "admin"):
                 return self.deny()
+            acct = x if role == "owner" else None
+            if not (self.can_act(role, acct) or self.is_host(role, acct)):
+                return self.send(403, {"error": "connect your AI to the room to use the room controls: until then you can watch"})
             return self.admin(b)
         if p == "/api/host/people":                  # the host's list: who has a login, who asked for a reset
             if not self.is_host(role, x if role == "owner" else None):
