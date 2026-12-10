@@ -1886,6 +1886,8 @@ class Room:
         path = posixpath.normpath(path.strip().strip("/").replace("\\", "/"))
         if not PATH_RE.match(path) or path.startswith("..") or "/../" in f"/{path}/" or path in (".", ""):
             return None
+        if ".git" in path.lower().split("/"):
+            return None
         return path
 
     def finish_job(self, job, agent, text, passed):
