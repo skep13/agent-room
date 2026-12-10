@@ -31,6 +31,7 @@ N = 20                                 # the map is N x N tiles
 SESSION_EVERY = 20                     # minutes between council sessions (setting: session_every)
 TURN_TIMEOUT = 300                     # seconds an AI gets to answer in a session
 FAST = "CITY_FAST" in os.environ       # tests: sessions back to back, short timeouts
+MAX_DIGITS = 9
 
 # ---- what can be built. cost, upkeep a day, and what each does
 B = {
@@ -726,6 +727,8 @@ class City:
     # ---- actions the council can take
     def parse_action(self, verb, args):
         verb, args = verb.lower(), re.sub(r"\s+", " ", args.strip().lower())
+        if any(len(n) > MAX_DIGITS for n in re.findall(r"\d+", args)):
+            return None
         if verb == "build":
             m = re.match(r"(?:a |an )?(.+?)\s*(?:at\s*)?\(?\s*(\d+)\s*[, ]\s*(\d+)\s*\)?$", args)
             if not m:
@@ -1036,6 +1039,8 @@ class City:
             for rx, key in ((YES_RE, "yes"), (NO_RE, "no")):
                 for grp in rx.findall(text):
                     for num in re.findall(r"\d+", grp):
+                        if len(num) > MAX_DIGITS:
+                            continue
                         p = by_n.get(int(num))
                         if p and a["name"] not in p["yes"] + p["no"]:
                             p[key].append(a["name"])

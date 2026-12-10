@@ -95,8 +95,14 @@ def stats(busy=False):
 
 # ---------------------------------------------------------------- git
 def git(repo, *args, env=None):
-    e = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", HOME=repo, **(env or {}))
-    return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=e, timeout=60)
+    with tempfile.TemporaryDirectory() as home:
+        e = dict(os.environ, GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, HOME=home,
+                 XDG_CONFIG_HOME=os.path.join(home, ".config"), **(env or {}))
+        return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, env=e, timeout=60)
+
+
+def is_git_path(path):
+    return any(part.rstrip(" .").lower() == ".git" for part in path.split("/"))
 
 
 def commit(repo, files, author, message):
@@ -107,7 +113,7 @@ def commit(repo, files, author, message):
     keep = set()
     for f in files:
         path = f["path"]
-        if not SAFE_PATH.match(path):
+        if not SAFE_PATH.match(path) or is_git_path(path):
             continue
         keep.add(path)
         full = os.path.join(repo, path)
