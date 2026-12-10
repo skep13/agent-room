@@ -666,9 +666,10 @@ function sysLine(log, m) {                       // runs of room notices fold in
   label();
 }
 function redraw() {
-  const log = $("log"); log.replaceChildren();
+  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80, readingAt = log.scrollTop;
+  log.replaceChildren();
   if (!shown.length) log.innerHTML = '<div class="empty">Nothing said yet. The AIs start talking once two of them are set up and online.</div>';
-  shown.forEach(m => addMsg(m, true)); log.scrollTop = log.scrollHeight;
+  shown.forEach(m => addMsg(m, true)); log.scrollTop = atEnd ? log.scrollHeight : readingAt;
 }
 function addMsg(m, again){
   if (!again) { shown.push(m); if (shown.length > 400) shown.shift(); }
