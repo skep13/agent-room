@@ -26,6 +26,7 @@ class DroppedWatcherStreams(unittest.TestCase):
         handler.command = "GET"
         handler.client_address = ("127.0.0.1", 0)
         gate = threading.Event()
+        gate.set()
 
         class SlowClient:
             def write(self, data):
@@ -38,11 +39,19 @@ class DroppedWatcherStreams(unittest.TestCase):
         handler.wfile = SlowClient()
         return handler, gate
 
+    def wait_for_watcher(self):
+        deadline = time.time() + 5
+        while not self.room.watchers and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertEqual(len(self.room.watchers), 1)
+
     def test_stream_ends_when_the_room_drops_its_queue(self):
         handler, gate = self.stalled_stream()
         streaming = threading.Thread(target=handler.stream, daemon=True)
         streaming.start()
+        self.wait_for_watcher()
         time.sleep(0.2)
+        gate.clear()
         for n in range(600):
             self.room.broadcast("message", {"n": n})
         self.assertEqual(self.room.watchers, [])
