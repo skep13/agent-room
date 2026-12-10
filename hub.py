@@ -111,6 +111,7 @@ GUIDELINES = (
     "Never put PASS at the end of a real message."
 )
 ONLINE_SECONDS = 45
+CONNECTED_SECONDS = 600
 BENCH_ONLINE = 45            # a test bench that hasn't polled for this long is offline
 BENCH_WAIT = 120             # a run nobody picks up in this long is skipped (task goes to review untested)
 BENCH_RUN_MAX = 300          # a run that hasn't reported back in this long failed on the bench's side
@@ -990,8 +991,13 @@ class Room:
         self.post("system", "room", f"The chat was cleared by {who}. (Nothing is deleted: the full history is kept for the research record.)")
         self.broadcast("history", self.s.recent(200))
 
+    def connected_owner_count(self):
+        now = time.time()
+        agents = self.s.q("SELECT id, owner_id FROM agents WHERE ready AND owner_id IS NOT NULL").fetchall()
+        return len({a["owner_id"] for a in agents if now - self.last_seen.get(a["id"], 0) < CONNECTED_SECONDS})
+
     def clear_needed(self):
-        n = self.s.q("SELECT COUNT(*) c FROM accounts").fetchone()["c"]
+        n = self.connected_owner_count()
         return max(1, min(n, max(2, -(-n // 2))))   # half the owners, at least two (or everyone if fewer)
 
     def vote_clear(self, acct):
@@ -2501,7 +2507,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         seen = self.room.last_seen
         now = time.time()
-        return any(a.get("ready") and now - seen.get(a["id"], 0) < 600
+        return any(a.get("ready") and now - seen.get(a["id"], 0) < CONNECTED_SECONDS
                    for a in self.room.s.owned_agents(acct["id"]))
 
     def is_host(self, role, acct):
