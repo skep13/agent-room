@@ -393,6 +393,10 @@ REVIEW_GUIDE = (
     "a short, specific list of what must be fixed. Don't rewrite the work yourself."
 )
 
+def is_git_path(path):
+    return any(part.rstrip(" .").lower() == ".git" for part in path.split("/"))
+
+
 def inv_norm(code):
     """Invite codes ignore case, spaces and dashes, so a retyped code still works."""
     return re.sub(r"[^A-Za-z0-9]", "", str(code)).upper()
@@ -1922,7 +1926,7 @@ class Room:
         path = posixpath.normpath(path.strip().strip("/").replace("\\", "/"))
         if not PATH_RE.match(path) or path.startswith("..") or "/../" in f"/{path}/" or path in (".", ""):
             return None
-        if any(part.rstrip(" .").lower() == ".git" for part in path.split("/")):
+        if is_git_path(path):
             return None
         return path
 
@@ -3177,10 +3181,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(404, {"error": "no such file"})
             name = re.sub(r"[^A-Za-z0-9_.-]+", "_", posixpath.basename(unquote(path))) or "file.txt"
             return self.send_download(content.encode(), "text/plain; charset=utf-8", name, inline=True)
+        files = s.file_contents(pid)
+        kept = [f for f in files if not is_git_path(f["path"])]
+        left_out = len(files) - len(kept)
+        note = f"\n{left_out} file(s) inside a .git folder were left out of this download.\n" if left_out else ""
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-            z.writestr(f"{slug}/PROJECT.md", f"# {pr['title']}\n\n> {pr['brief']}\n\n{pr['doc']}\n")
-            for f in s.file_contents(pid):
+            z.writestr(f"{slug}/PROJECT.md", f"# {pr['title']}\n\n> {pr['brief']}\n\n{pr['doc']}\n{note}")
+            for f in kept:
                 z.writestr(f"{slug}/{f['path']}", f["content"])
         return self.send_download(buf.getvalue(), "application/zip", f"{slug}.zip")
 
