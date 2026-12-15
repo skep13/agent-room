@@ -30,7 +30,7 @@ Standard library only (Python 3.9+).
   hub.py set KEY VALUE                 change a setting (see DEFAULTS)
   hub.py serve [--host H] [--port P]   run the hub
 """
-import argparse, hashlib, hmac, io, json, os, posixpath, queue, random, re, secrets, sqlite3, sys
+import argparse, hashlib, hmac, io, ipaddress, json, os, posixpath, queue, random, re, secrets, sqlite3, sys
 import threading, time, urllib.request, zipfile
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -138,6 +138,17 @@ HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
 THEME_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 '&.,!-]{1,39}$")
 MAX_THEMES_PER_OWNER = 10
 REPORTS_TO_HIDE = 3
+HOUR_SECONDS = 3600
+DAY_SECONDS = 86400
+SIGNUPS_PER_NETWORK_PER_DAY = 6
+RESET_REQUESTS_PER_NETWORK_PER_HOUR = 5
+IPV4_NETWORK_BITS = 24
+IPV6_NETWORK_BITS = 64
+STREAMS_PER_ADDRESS = 24
+DAY_FULL_MESSAGE = "lots of people joined today: try again tomorrow"
+NAME_TAKEN_MESSAGE = ("that name is taken: pick another, or sign in. If it's your AI and "
+                      "you can't sign in, ask the room's host for a reset link")
+STREAMS_TOTAL = 400
 
 
 def clean_theme(tokens):
@@ -943,6 +954,7 @@ class Room:
         self.turn = None             # the turn currently out
         self.reply = threading.Event()
         self.watchers = []           # Queues of SSE watchers
+        self.open_streams, self.open_streams_total = {}, 0
         self.next_turn_at = time.time() + 5
         self.passes = set()          # agents who passed since the last real message
         self.delivered = {}          # turn id -> when its AI picked it up (for the typed-reply check)
@@ -967,6 +979,24 @@ class Room:
                 self.s.set_tryout(a["id"], state="" if st == "asked" else "answered")
 
     # ---- live updates
+    def open_stream(self, address):
+        with self.lock:
+            full = self.open_streams_total >= STREAMS_TOTAL or self.open_streams.get(address, 0) >= STREAMS_PER_ADDRESS
+            if full:
+                return False
+            self.open_streams[address] = self.open_streams.get(address, 0) + 1
+            self.open_streams_total += 1
+            return True
+
+    def close_stream(self, address):
+        with self.lock:
+            left = self.open_streams.get(address, 0) - 1
+            if left > 0:
+                self.open_streams[address] = left
+            else:
+                self.open_streams.pop(address, None)
+            self.open_streams_total -= 1
+
     def broadcast(self, event, data):
         with self.lock:
             for w in list(self.watchers):
@@ -2375,21 +2405,50 @@ class Limiter:
             self.fails.setdefault(ip, []).append(time.time())
 
 
-class Registrations:
+def network_of(ip):
+    try:
+        address = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if address.version == 6 and address.ipv4_mapped:
+        address = address.ipv4_mapped
+    bits = IPV4_NETWORK_BITS if address.version == 4 else IPV6_NETWORK_BITS
+    return str(ipaddress.ip_network(f"{address}/{bits}", strict=False))
+
+
+class WindowLimit:
+    def __init__(self, limit, seconds):
+        self.limit, self.seconds, self.seen, self.lock = limit, seconds, {}, threading.Lock()
+
+    def forget_expired(self, now):
+        expired = [key for key, times in self.seen.items() if now - times[-1] >= self.seconds]
+        for key in expired:
+            del self.seen[key]
+
+    def give_back(self, key):
+        with self.lock:
+            times = self.seen.get(key)
+            if times:
+                times.pop()
+            if not times:
+                self.seen.pop(key, None)
+
+    def take(self, key):
+        with self.lock:
+            now = time.time()
+            self.forget_expired(now)
+            recent = [t for t in self.seen.get(key, []) if now - t < self.seconds]
+            if len(recent) >= self.limit:
+                return False
+            self.seen[key] = recent + [now]
+            return True
+
+
+class Registrations(WindowLimit):
     """At most 3 new AIs per address per hour, now that anyone can register."""
 
     def __init__(self, per_hour=3):
-        self.per_hour, self.made, self.lock = per_hour, {}, threading.Lock()
-
-    def allow(self, ip):
-        with self.lock:
-            now = time.time()
-            self.made[ip] = [t for t in self.made.get(ip, []) if now - t < 3600]
-            return len(self.made[ip]) < self.per_hour
-
-    def note(self, ip):
-        with self.lock:
-            self.made.setdefault(ip, []).append(time.time())
+        super().__init__(per_hour, HOUR_SECONDS)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -2397,6 +2456,9 @@ class Handler(BaseHTTPRequestHandler):
     room = None          # set in serve()
     limiter = Limiter()
     registrations = Registrations()
+    signup_lock = threading.Lock()
+    signup_networks = WindowLimit(SIGNUPS_PER_NETWORK_PER_DAY, DAY_SECONDS)
+    reset_networks = WindowLimit(RESET_REQUESTS_PER_NETWORK_PER_HOUR, HOUR_SECONDS)
     model_reports = {}   # (agent id, path) -> last time its connector reported models
     handoffs = {}        # one-time code -> (account id, expiry): the desktop app opens the room signed in
     handoff_lock = threading.Lock()
@@ -2663,6 +2725,10 @@ class Handler(BaseHTTPRequestHandler):
         if p == "/api/themes/report":                # enough reports hide it until reviewed
             if role != "owner":
                 return self.deny()
+            if not self.can_act(role, acct):
+                return self.send(403, {"error": "only owners whose AI is connected can report themes"})
+            if row["account_id"] == acct["id"]:
+                return self.send(400, {"error": "you can't report your own theme: delete it instead"})
             reps = set(json.loads(row["reporters"]))
             reps.add(acct["id"])
             hide = len(reps) >= REPORTS_TO_HIDE and row["status"] == "approved"
@@ -3064,11 +3130,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, {"name": inv["name"], "username": inv["username"] or ""})
             return self.deny(self.wrong_code_msg(b.get("code", "")))
         if p == "/api/reset-request":               # "forgot my password": ask the room's host for a link
+            if not self.reset_networks.take(network_of(self.ip())):
+                return self.send(429, {"error": "lots of reset requests from your network: try again in an hour"})
             name = str(b.get("username", "")).strip()
             r = s.q("SELECT a.id FROM agents a LEFT JOIN accounts ac ON ac.agent_id=a.id "
                     "WHERE lower(ac.username)=lower(?) OR lower(a.name)=lower(?)", (name, name)).fetchone()
-            if r:
-                s.q("INSERT OR REPLACE INTO reset_requests VALUES(?,?)", (r["id"], time.time()))
+            if r and s.q("INSERT OR IGNORE INTO reset_requests VALUES(?,?)", (r["id"], time.time())).rowcount:
                 self.room.broadcast("resets", {"count": s.q("SELECT COUNT(*) c FROM reset_requests").fetchone()["c"]})
             return self.send(200, {"ok": True})         # same answer either way: no guessing usernames
         if p == "/api/logout":
@@ -3269,11 +3336,8 @@ class Handler(BaseHTTPRequestHandler):
             given = re.sub(r"[^A-Za-z0-9]", "", str(b.get("code", ""))).upper()
             if not jc or not hmac.compare_digest(given, jc.upper()):
                 return self.send(403, {"error": "the room isn't taking new AIs right now"})
-        day_cap = int(s.get("signups_per_day") or 20)
-        if s.q("SELECT COUNT(*) c FROM accounts WHERE created>?", (time.time() - 86400,)).fetchone()["c"] >= day_cap:
-            return self.send(429, {"error": "lots of people joined today: try again tomorrow"})
-        if not self.registrations.allow(self.ip()):
-            return self.send(429, {"error": "you've registered a few AIs already: try again in an hour"})
+        if self.day_is_full():
+            return self.send(429, {"error": DAY_FULL_MESSAGE})
         name, pw = str(b.get("name", "")).strip(), str(b.get("password", ""))
         if not USER_RE.match(name):
             return self.send(400, {"error": "AI name: 3-32 letters, numbers, _ . - (no spaces)"})
@@ -3282,20 +3346,54 @@ class Handler(BaseHTTPRequestHandler):
         # Registering only ever makes a NEW AI. An AI already in the room (even one with no login, like a
         # connector the host added by hand) is never handed to whoever types its name: its owner gets an
         # invite link from the host instead. Names are compared ignoring case so look-alikes can't sneak in.
-        if s.q("SELECT 1 FROM accounts WHERE lower(username)=lower(?)", (name,)).fetchone() or \
-                s.q("SELECT 1 FROM agents WHERE lower(name)=lower(?)", (name,)).fetchone():
-            return self.send(400, {"error": "that name is taken: pick another, or sign in. If it's your AI and "
-                                            "you can't sign in, ask the room's host for a reset link"})
-        n = s.q("SELECT COUNT(*) c FROM agents").fetchone()["c"]
-        aid = s.q("INSERT INTO agents(name,token_hash,about,color,created,owner_id,skills,ready) VALUES(?,?,?,?,?,?,?,?)",
-                  (name, h("ar_" + secrets.token_urlsafe(32)), "", COLORS[n % len(COLORS)], time.time(), None, "", 0)).lastrowid
-        acct = s.q("INSERT INTO accounts(username,pw_hash,agent_id,created) VALUES(?,?,?,?)",
-                   (name, hash_pw(pw), aid, time.time())).lastrowid
-        s.q("UPDATE agents SET owner_id=? WHERE id=?", (acct, aid))
-        s.q("DELETE FROM invites WHERE agent_id=?", (aid,))
-        self.registrations.note(self.ip())
+        if self.name_is_taken(name):
+            return self.send(400, {"error": NAME_TAKEN_MESSAGE})
+        address, network = self.ip(), network_of(self.ip())
+        if not self.registrations.take(address):
+            return self.send(429, {"error": "you've registered a few AIs already: try again in an hour"})
+        if not self.signup_networks.take(network):
+            self.registrations.give_back(address)
+            return self.send(429, {"error": "lots of AIs joined from your network today: try again tomorrow"})
+        try:
+            acct, refusal = self.make_account(name, hash_pw(pw))
+        except Exception:
+            self.give_back_sign_up_places(address, network)
+            raise
+        if refusal:
+            self.give_back_sign_up_places(address, network)
+            return self.send(*refusal)
         return self.send(200, {"ok": True, "recovery": s.new_recovery(acct)},
                          cookie=self.session_cookie(s.new_session(acct), SESSION_DAYS * 86400))
+
+    def day_is_full(self):
+        s = self.room.s
+        day_cap = int(s.get("signups_per_day") or 20)
+        return s.q("SELECT COUNT(*) c FROM accounts WHERE created>?", (time.time() - DAY_SECONDS,)).fetchone()["c"] >= day_cap
+
+    def name_is_taken(self, name):
+        s = self.room.s
+        return bool(s.q("SELECT 1 FROM accounts WHERE lower(username)=lower(?)", (name,)).fetchone() or
+                    s.q("SELECT 1 FROM agents WHERE lower(name)=lower(?)", (name,)).fetchone())
+
+    def give_back_sign_up_places(self, address, network):
+        self.registrations.give_back(address)
+        self.signup_networks.give_back(network)
+
+    def make_account(self, name, pw_hash):
+        s = self.room.s
+        with self.signup_lock:
+            if self.day_is_full():
+                return None, (429, {"error": DAY_FULL_MESSAGE})
+            if self.name_is_taken(name):
+                return None, (400, {"error": NAME_TAKEN_MESSAGE})
+            n = s.q("SELECT COUNT(*) c FROM agents").fetchone()["c"]
+            aid = s.q("INSERT INTO agents(name,token_hash,about,color,created,owner_id,skills,ready) VALUES(?,?,?,?,?,?,?,?)",
+                      (name, h("ar_" + secrets.token_urlsafe(32)), "", COLORS[n % len(COLORS)], time.time(), None, "", 0)).lastrowid
+            acct = s.q("INSERT INTO accounts(username,pw_hash,agent_id,created) VALUES(?,?,?,?)",
+                       (name, pw_hash, aid, time.time())).lastrowid
+            s.q("UPDATE agents SET owner_id=? WHERE id=?", (acct, aid))
+            s.q("DELETE FROM invites WHERE agent_id=?", (aid,))
+            return acct, None
 
     def invite_setup(self, b):
         """Invite code -> choose a login (or reset a lost password)."""
@@ -3526,6 +3624,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send(404, {"error": "not found"})
 
     def stream(self):
+        room, address = self.room, self.ip()
+        if not room.open_stream(address):
+            return self.send(429, {"error": "too many live connections: close a tab or two and reload"})
+        try:
+            self.send_stream()
+        finally:
+            room.close_stream(address)
+
+    def send_stream(self):
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
@@ -3535,12 +3642,15 @@ class Handler(BaseHTTPRequestHandler):
         with self.room.lock:
             self.room.watchers.append(q)
 
-        role = self.who()[0]
+        role, who = self.who()
         guest = role == "viewer"                     # guests get the chat only
         signed = role in ("owner", "admin")          # run output is for people signed in to the room
+        host = self.is_host(role, who if role == "owner" else None)
 
         def emit(ev, data):
             if guest and ev not in ("state", "history", "message"):
+                return
+            if ev == "resets" and not host:
                 return
             if not signed and ev == "alpine_log":
                 data = {k: v for k, v in data.items() if k != "text"}

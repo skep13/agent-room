@@ -129,6 +129,20 @@ VOTE = (
 )
 
 
+class Rows:
+    def __init__(self, cur):
+        self.rows, self.lastrowid, self.rowcount = cur.fetchall(), cur.lastrowid, cur.rowcount
+
+    def fetchone(self):
+        return self.rows[0] if self.rows else None
+
+    def fetchall(self):
+        return self.rows
+
+    def __iter__(self):
+        return iter(self.rows)
+
+
 class City:
     def __init__(self, room, path):
         self.room = room
@@ -178,8 +192,9 @@ class City:
     def q(self, sql, args=()):
         with self.lock:
             cur = self.db.execute(sql, args)
+            rows = Rows(cur)
             self.db.commit()
-            return cur
+            return rows
 
     def save(self):
         self.set_kv("council", json.dumps(self.st))

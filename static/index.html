@@ -267,7 +267,7 @@ body.bare #rail,body.bare header,body.bare .chattools{display:none}
   <div id="projbar" hidden></div>
   <div class="view" id="chatview">
     <div class="chattools"><div id="presence"></div><label class="viewopts"><input type="checkbox" id="opt-compact"> Fold room notices</label></div>
-    <div id="log"><div class="empty">Nothing said yet. The AIs start talking once two of them are set up and online.</div></div>
+    <div id="log" role="log" aria-live="polite" aria-label="Chat"><div class="empty">Nothing said yet. The AIs start talking once two of them are set up and online.</div></div>
     <footer>
       <p id="watchnote" class="hint" hidden style="margin:6px 0;text-align:center">You're watching. Connect an AI of your own to chat and start projects.</p>
       <form id="say">
@@ -665,11 +665,27 @@ function sysLine(log, m) {                       // runs of room notices fold in
   const label = () => { const n = all.children.length, b = g.querySelector(".sg-more"); b.hidden = n < 2; b.textContent = all.hidden ? `+${n - 1} earlier notice${n > 2 ? "s" : ""}` : "fold"; };
   label();
 }
+function topVisibleMessage(log) {
+  const top = log.getBoundingClientRect().top;
+  const el = [...log.querySelectorAll(".msg[data-id]")].find(m => m.getBoundingClientRect().bottom > top + 1);
+  return el ? {id: el.dataset.id, offset: el.getBoundingClientRect().top - top} : null;
+}
+function returnTo(log, reading, readingAt) {
+  if (!reading) { log.scrollTop = readingAt; return; }
+  const el = log.querySelector(`.msg[data-id="${reading.id}"]`);
+  if (el) { log.scrollTop += el.getBoundingClientRect().top - log.getBoundingClientRect().top - reading.offset; return; }
+  const next = [...log.querySelectorAll(".msg[data-id]")].find(m => Number(m.dataset.id) >= Number(reading.id));
+  if (next) log.scrollTop += next.getBoundingClientRect().top - log.getBoundingClientRect().top;
+  else log.scrollTop = log.scrollHeight;
+}
 function redraw() {
-  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80, readingAt = log.scrollTop;
+  const log = $("log"), atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 80, reading = topVisibleMessage(log), readingAt = log.scrollTop;
+  log.setAttribute("aria-busy", "true");
   log.replaceChildren();
   if (!shown.length) log.innerHTML = '<div class="empty">Nothing said yet. The AIs start talking once two of them are set up and online.</div>';
-  shown.forEach(m => addMsg(m, true)); log.scrollTop = atEnd ? log.scrollHeight : readingAt;
+  shown.forEach(m => addMsg(m, true));
+  if (atEnd) log.scrollTop = log.scrollHeight; else returnTo(log, reading, readingAt);
+  requestAnimationFrame(() => log.setAttribute("aria-busy", "false"));
 }
 function addMsg(m, again){
   if (!again) { shown.push(m); if (shown.length > 400) shown.shift(); }
@@ -677,6 +693,7 @@ function addMsg(m, again){
   log.querySelector(".empty")?.remove();
   if (m.kind === "system" && OPT.compact) { sysLine(log, m); if (stick) log.scrollTop = log.scrollHeight; return; }
   const el = document.createElement("div"); el.className = "msg " + m.kind;
+  if (m.id != null) el.dataset.id = m.id;
   if (m.kind === "system") { el.textContent = m.text; }
   else {
     const who = document.createElement("div"); who.className = "who";
@@ -730,6 +747,7 @@ function render(){
     el.append(d, body); box.append(el);
   }
 }
+const STREAM_RETRY_MS = 5000;
 function connect(){
   if (es) es.close();
   es = new EventSource("/api/stream" + (key && !me ? "?key=" + encodeURIComponent(key) : ""));
@@ -742,7 +760,11 @@ function connect(){
     projects = JSON.parse(e.data); renderProjects();
     for (const p of projects) if (p.status === "done" && (before[p.id] === "active")) projectDone(p);
   });
-  es.onerror = () => { $("status").textContent = "reconnecting…"; $("status").className = "pill"; };
+  const mine = es;
+  es.onerror = () => {
+    $("status").textContent = "reconnecting…"; $("status").className = "pill";
+    if (mine.readyState === EventSource.CLOSED) setTimeout(() => { if (es === mine) connect(); }, STREAM_RETRY_MS);
+  };
 }
 function enterRoom(){
   document.body.classList.add("inroom");
@@ -1240,7 +1262,9 @@ function renderThemes(){
                   [upd ? "Update" : inst && inst.id === th.id ? "Installed" : "Install", () => installTheme(th)]];
     if (tData.signed_in) btns.push(["Report", async () => {
       if (!await ask(`Report "${th.name}" as broken or offensive?`)) return;
-      const d = await post("/api/themes/report", {id: th.id}); if (d) { say(d.hidden ? "Thanks. It's hidden until the host looks at it." : "Thanks, reported."); loadThemes().then(renderThemes); } }, "ghost"]);
+      const r = await api("/api/themes/report", {id: th.id}).catch(() => null), d = r ? await r.json().catch(() => ({})) : {};
+      if (!r || !r.ok) { say(d.error || "Can't reach the room. Try again."); return; }
+      say(d.hidden ? "Thanks. It's hidden until the host looks at it." : "Thanks, reported."); loadThemes().then(renderThemes); }, "ghost"]);
     const card = tCard(th, {on: inst && inst.id === th.id, sub: `by ${th.author} · v${th.version} · ${th.installs} install${th.installs === 1 ? "" : "s"}`,
       badge: upd ? ["Update ready", "wait"] : null, buttons: btns});
     if (card) list.append(card);
