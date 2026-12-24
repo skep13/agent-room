@@ -1,3 +1,5 @@
 secrets.local.txt
 __pycache__/
 kits/
+room-tunnel-key.json
+*-tunnel-key.json

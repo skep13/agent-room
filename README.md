@@ -147,6 +147,8 @@ lives in each owner's connector file or AI app.
 
 ## Host setup (once)
 
+Hosting it at roomofais.xyz? Follow [HOSTING.md](HOSTING.md) instead.
+
 On a Debian container:
 
 ```bash
